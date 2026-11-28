@@ -58,13 +58,16 @@ hours are NF.
 **Exchange fee (V).** CDE fee schedule, submission #2026-46 (cftc.gov rules08032613651.pdf), filed
 2026-08-03, effective 2026-08-17. For BIT/BIP/ET/ETP:
 
-- Non-Professional: **$0.10 per side per contract**;
+- Non-Professional, electronic: **$0.10 per side per contract**;
+- Professional, electronic: $0.10 per side per contract, the same rate (Appendix A column, per the pm-codex
+  review of 32f3fd9; I have not re-read that column myself);
 - Market Maker: $0.07;
 - block trades: $0.01.
 
-BTI/ETI pay $0.75 per side. The schedule defines Non-Professional to include "not using a fully automated
-order generating computer system". **An API bot may therefore be classified Professional.** The BIP/ETP
-rate for that class is not established here (open item O3).
+BTI/ETI pay $0.75 per side (Non-Pro). The schedule's Non-Professional definition includes "not using a fully
+automated order generating computer system", so **an API bot may be classified Professional**. The published
+*exchange* component for the nano contracts is the same either way. What remains unresolved (O3) is how CFM
+classifies an API account and what CFM's all-in, account-specific fee is for it.
 
 **CFM all-in retail fee (S, unconfirmed).** According to the Coinbase blog snippet:
 
@@ -85,7 +88,9 @@ the model assumes none and lists that as an assumption.
 
 ## 4. Funding (BIP/ETP) — verified mechanics
 
-Source: #2025-32 App. B. Filing #2026-67 (2026-10-19) says the methodology is unchanged.
+Source: #2025-32 App. B (2025-06-26). These are the BIP terms **as listed in 2025**. The current BIP/ETP
+terms are not verified: filing #2026-67's "unchanged methodology" statement covers only its own Appendix A
+index contracts, not BIP/ETP. ETP is assumed to use the same formula, which is an assumption (O5).
 
 - Premium_h = TWAP over the hour (20 samples, 3 min apart) of (FuturesMark − SpotMark) / SpotMark / 24.
 - FR_h = 0.75 × Premium_h + 0.25 × FR_{h−1}.
@@ -101,9 +106,10 @@ basis premium. It is an empirical quantity that cannot be known in advance.
 
 **Data.** The public products endpoint exposes the current `funding_rate`, `funding_time` and
 `funding_interval` (V, docs.cdp list-public-products). **No historical funding endpoint for CDE products
-was found** (NF). The docs' `get_funding_rate_history` is for Deribit, not CDE. Historical funding is
-therefore unavailable to a retrospective study. Any funding estimate must be recorded prospectively,
-which needs a separately approved collector.
+was found** (NF). The docs' `get_funding_rate_history` is for Deribit, not CDE. Not finding an endpoint
+does not prove that no history exists (CDE may publish it elsewhere), so this is a gap, not a fact.
+Until a source is found, a funding estimate needs prospective recording, which means a separately
+approved collector.
 
 ## 5. Margin and liquidation
 
@@ -125,13 +131,13 @@ the same assumption as spot cash in 58.98.
 
 ## 6. Worked comparison (one round trip, illustrative)
 
-Prices are the last hourly closes in `backend/data/history` (2026-11-22 19:00 UTC): BTC ≈ $60,668, ETH ≈
-$1,712.
+Prices are the last hourly closes in the local `backend/data/history` (bar start 2026-11-22 19:00 UTC,
+`start` 1795374000): BTC $60,635.72, ETH $1,713.07.
 
 | Instrument | Notional | Spot taker (0.90%/side) | Futures F-low | Futures F-high |
 |---|---|---|---|---|
-| 1 BIP (0.01 BTC) | $606.68 | $10.92 (1.80%) | 2 × $0.15 = $0.30 (**0.049%**; minimum binds) | 2 × $0.30 = $0.61 (0.10%) |
-| 1 ETP (0.1 ETH) | $171.20 | $3.08 (1.80%) | 2 × $0.15 = $0.30 (**0.175%**; minimum binds) | 2 × $0.20 = $0.40 (0.234%) |
+| 1 BIP (0.01 BTC) | $606.36 | $10.91 (1.80%) | 2 × $0.15 = $0.30 (**0.049%**; minimum binds) | 2 × $0.3032 = $0.61 (0.10%) |
+| 1 ETP (0.1 ETH) | $171.31 | $3.08 (1.80%) | 2 × $0.15 = $0.30 (**0.175%**; minimum binds) | 2 × $0.20 = $0.40 (0.233%) |
 
 **Reading.** If the S-graded fees are confirmed, trading costs for BTC exposure fall by roughly 18–36x
 compared with the spot Intro tier, and for ETH by roughly 8–10x. The fixed minimum dominates small
@@ -148,11 +154,11 @@ Spread and slippage are excluded for both venues (NF for futures; not measured h
 
 | ID | Item | Who can close it |
 |---|---|---|
-| O1 | Confirm the current retail fee rate/minimum, maker/taker split and tier for a new account (help.coinbase.com is blocked to automated fetch) | operator, in a browser; or a read-only public API pull if the operator approves it |
+| O1 | Confirm the current retail fee rate/minimum, maker/taker split and tier for a new account (help.coinbase.com is blocked to automated fetch) | operator (researching the fees as of 2026-11-28), in a browser; or a read-only public API pull if the operator approves it |
 | O2 | Current BIP/ETP margin rates and leverage (public `products` endpoint) | as O1 |
-| O3 | Whether API-driven orders are classified Professional, and the rate that applies | operator / Coinbase support |
+| O3 | How CFM classifies an API-driven account, and the CFM all-in fee that applies to it (the published nano exchange fee is $0.10/side for both Pro and Non-Pro) | operator / Coinbase support |
 | O4 | Funding history: none published. Measuring it needs a prospective recorder of `funding_rate`, which is a new data collector | operator approval; implementation via TDD + review |
-| O5 | BIP/ETP expiry-removal filing; liquidation fee; collateral interest | further source search |
+| O5 | Current BIP/ETP terms: expiry-removal filing, current funding methodology (ETP's included), liquidation fee, collateral interest | further source search |
 | O6 | Futures spread/slippage: needs recorded futures L2 (whether the market recorder covers BIP/ETP is unverified) | operator approval for any new subscription |
 
 ## 8. Constraints on any later futures screen
@@ -160,8 +166,13 @@ Spread and slippage are excluded for both venues (NF for futures; not measured h
 - It follows CHANGELOG 58.102: one independently motivated exact rule, preregistered, scored only on data
   arriving after its freeze, with a fixed terminal date. A cost reduction is not a reason to re-test the
   closed SMA100 or vol-target rules; those were rejected against buy-and-hold, not on fees alone.
-- Costs use F-high as primary and F-low as sensitivity until O1 closes. Funding is charged from
-  prospectively recorded rates only; no assumed funding rate may make a result pass.
+- **No decision-bearing screen before O1 and O3 close.** A screen may only pass or select using fees
+  verified as applying to this account and its order classification. F-low and F-high are illustrative
+  and are not bounds: an older, higher advertised fee is not a verified upper bound. Until then they serve
+  only as non-decision sensitivity.
+- Funding is charged from recorded or published rates only. No assumed funding rate may make a result pass.
+  Execution costs (spread/slippage, O6) and actual account terms are separate gates that correct commission
+  arithmetic does not satisfy.
 - It meets `docs/specs/2026-09-26-per-fold-policy-evidence.md` (PR #68) where applicable: a funded ledger,
   the same-cost buy-and-hold baseline, and drawdown from equity marked to market.
 - Results are research evidence only. `deployment_eligible` stays false.
