@@ -39,7 +39,11 @@ import numpy as np
 
 # Imported rather than reimplemented. Duplicating a validator is how the two halves of one
 # rule drift apart, and this one already rejects coerced timestamps correctly.
-from tools.strategy_discovery.labels import _validated_bar_starts
+from tools.strategy_discovery.labels import (
+    CAUSAL_LABEL_VERSION,
+    LABEL_VERSION,
+    _validated_bar_starts,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -285,6 +289,7 @@ def load_validated_endpoints(
         atr_pcts=frame["atr14_pct"].to_numpy(dtype="float64").tolist(),
         feature_recipe=sidecar["feature_recipe"],
         config=dict(sidecar["exit_config"]),
+        opens=_versioned_opens(frame, sidecar["label_version"], sidecar["exit_config"]),
     )
     if recomputed != sidecar["data_id"]:
         raise MissingEndpoint(
@@ -433,6 +438,8 @@ def verify_frame_matches(validated: object, frame: pd.DataFrame, *, product_id: 
     from tools.strategy_discovery.endpoint_dataset import build_data_id
 
     validated = _require_validated(validated)
+    if not validated.records:
+        raise MissingEndpoint("validated endpoint set contains no records")
     actual_fingerprint = frame_fingerprint(frame)
     if actual_fingerprint != validated.frame_fingerprint:
         raise MissingEndpoint(
@@ -454,6 +461,7 @@ def verify_frame_matches(validated: object, frame: pd.DataFrame, *, product_id: 
         atr_pcts=frame["atr14_pct"].to_numpy(dtype="float64").tolist(),
         feature_recipe=validated.feature_recipe,
         config=dict(validated.exit_config),
+        opens=_versioned_opens(frame, validated.records[0].label_version, validated.exit_config),
     )
     if recomputed != validated.data_id:
         raise MissingEndpoint(
@@ -560,6 +568,26 @@ def _validated_sidecar(sidecar: Any) -> Mapping[str, Any]:
         if name not in sidecar:
             raise MissingEndpoint(f"sidecar is missing required field {name!r}")
     return sidecar
+
+
+def _versioned_opens(
+    frame: pd.DataFrame, label_version: str, exit_config: Mapping[str, Any]
+) -> list[float] | None:
+    """Return v2 consumed opens, or None for v1; reject unsupported model declarations.
+
+    A v2 label declaration must match the numeric recipe bound into its data_id.
+    Missing opens or mismatched version/config raise MissingEndpoint, never fallback.
+    """
+    if label_version == LABEL_VERSION and "model_version" not in exit_config:
+        return None
+    if label_version != CAUSAL_LABEL_VERSION:
+        raise MissingEndpoint("unsupported label_version or model_version")
+    model_version = exit_config.get("model_version")
+    if type(model_version) is not int or model_version != 2:
+        raise MissingEndpoint("causal label v2 requires exit_config.model_version=2")
+    if "open" not in frame.columns:
+        raise MissingEndpoint("causal label v2 requires frame open prices")
+    return frame["open"].to_numpy(dtype="float64").tolist()
 
 
 def _validated_cap(exit_config: Any) -> int:

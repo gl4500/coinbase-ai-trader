@@ -13,6 +13,7 @@ the frame?" is answered by the type rather than by a convention someone can forg
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -128,6 +129,37 @@ def _publish(tmp_path, bar_hours=None):
 
 def _load(labelled, directory, sidecar):
     return load_validated_endpoints(directory, frame=labelled, sidecar=sidecar, product_id=_PRODUCT)
+
+
+def test_causal_v2_publication_roundtrip_verifies_consumed_open_prices(tmp_path: Path) -> None:
+    """The new model must recompute its open-bound identity on load and replay."""
+    from tools.strategy_discovery.endpoint_consumers import verify_frame_matches
+
+    labelled, endpoints = simulate_labels_with_endpoints(
+        _frame(), horizons=[1, 2], product_id=_PRODUCT, label_version="label_endpoint_causal_v2"
+    )
+    directory = tmp_path / "v2"
+    digest = write_dataset(directory, endpoints=endpoints, data_id=endpoints[0].data_id)
+    sidecar = dict(
+        manifest_digest=digest,
+        data_id=endpoints[0].data_id,
+        product_id=_PRODUCT,
+        horizons=[1, 2],
+        bar_duration_ms=_BAR,
+        feature_recipe="atr14_pct_wilder_v1",
+        label_version="label_endpoint_causal_v2",
+        cost_version=COST_VERSION,
+        exit_config={**_exit_config(), "model_version": 2},
+        record_digests={f"{e.horizon}:{e.entry_row_id}": endpoint_digest(e) for e in endpoints},
+    )
+    checked = _load(labelled, directory, sidecar)
+    assert verify_frame_matches(checked, labelled, product_id=_PRODUCT) == endpoints[0].data_id
+    changed = labelled.copy()
+    changed.loc[1, "open"] += 0.1
+    with pytest.raises(MissingEndpoint):
+        _load(changed, directory, sidecar)
+    with pytest.raises(MissingEndpoint):
+        verify_frame_matches(checked, changed, product_id=_PRODUCT)
 
 
 # ── the happy path, so every rejection below means something ─────────────────

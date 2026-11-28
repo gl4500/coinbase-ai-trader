@@ -145,3 +145,117 @@ def test_insufficient_forward_bars_returns_nan():
     assert math.isnan(out.loc[0, "label_h5"])
     # h=2 does NOT fit at index 2 (entry+2 = 4 out of bounds) — NaN expected
     assert math.isnan(out.loc[2, "label_h2"])
+
+
+def test_causal_version_threshold_ignores_exit_bar_final_close_and_high() -> None:
+    """The recorded current-close counterexample must not change a pre-bar threshold."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    observed = []
+    for close, high in ((100.0, 200.0), (190.0, 200.0), (190.0, 220.0)):
+        frame = _frame(
+            [100.0, close, 100.0],
+            highs=[100.0, high, 100.0],
+            lows=[100.0, 93.0, 100.0],
+            atrs=[0.02, (high - 93.0) / close, 0.02],
+        )
+        frame["open"] = [100.0, 100.0, 100.0]
+        labelled, records = simulate_labels_with_endpoints(
+            frame, horizons=[1], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+        )
+        record = next(r for r in records if r.entry_row_id == 0)
+        observed.append(labelled.loc[0, "label_h1"])
+        assert record.label_version == "label_endpoint_causal_v2"
+        assert record.exit_row_id == 1
+        assert "label_atr_contemporaneous_causality" not in record.blockers
+        assert "execution_fill_unverified" in record.blockers
+    assert observed == pytest.approx([-0.072] * 3)
+
+
+def test_causal_version_uses_prior_peak_only_after_completed_bar() -> None:
+    """A high in the same bar must not retroactively tighten that bar's threshold."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    frame = _frame(
+        [100.0, 150.0, 190.0],
+        highs=[100.0, 200.0, 200.0],
+        lows=[100.0, 99.0, 187.0],
+        atrs=[0.02] * 3,
+    )
+    frame["open"] = [100.0, 100.0, 190.0]
+    labelled, records = simulate_labels_with_endpoints(
+        frame, horizons=[2], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+    )
+    assert labelled.loc[0, "label_h2"] == pytest.approx(0.868)
+    assert records[0].exit_row_id == 2
+    assert records[0].intrabar_order_assumption is None
+
+
+def test_causal_version_gap_through_prices_open_not_unreachable_threshold() -> None:
+    """A bar opening beneath a known stop cannot fill at the higher stop proxy."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    frame = _frame([100.0, 80.0], highs=[100.0, 81.0], lows=[100.0, 79.0])
+    labelled, records = simulate_labels_with_endpoints(
+        frame, horizons=[1], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+    )
+    assert labelled.loc[0, "label_h1"] == pytest.approx(-0.212)
+    assert records[0].exit_price_basis == "assumed_gap_open"
+    assert math.isnan(labelled.loc[1, "label_h1"])
+
+
+def test_causal_version_identity_binds_model_and_open_prices() -> None:
+    """Different recipes and consumed open arrays cannot reuse a legacy dataset identity."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    frame = _frame([100.0, 100.0], highs=[100.0, 101.0], lows=[100.0, 99.0])
+    _, legacy = simulate_labels_with_endpoints(frame, horizons=[1], product_id="BTC-USD")
+    _, causal = simulate_labels_with_endpoints(
+        frame, horizons=[1], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+    )
+    changed = frame.copy()
+    changed.loc[1, "open"] = 100.5
+    _, changed_records = simulate_labels_with_endpoints(
+        changed, horizons=[1], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+    )
+    assert legacy[0].data_id != causal[0].data_id
+    assert causal[0].data_id != changed_records[0].data_id
+    assert causal[0].label_value == changed_records[0].label_value
+
+
+def test_causal_version_uses_previous_completed_atr() -> None:
+    """A larger previous ATR widens the next bar's known threshold; current ATR cannot."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    frame = _frame([100.0, 100.0], highs=[100.0, 101.0], lows=[100.0, 93.0], atrs=[0.10, 0.01])
+    labelled, records = simulate_labels_with_endpoints(
+        frame, horizons=[1], product_id="BTC-USD", label_version="label_endpoint_causal_v2"
+    )
+    assert labelled.loc[0, "label_h1"] == pytest.approx(-0.012)
+    assert records[0].exit_kind == "horizon"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"stop_loss_pct": 0.0},
+        {"stop_loss_pct": 1.0},
+        {"atr_trail_floor": -0.1},
+        {"atr_trail_floor": 1.0},
+        {"round_trip_fee": -0.01},
+    ],
+)
+def test_causal_version_rejects_invalid_fractional_model_parameters(
+    overrides: dict[str, float],
+) -> None:
+    """A new label recipe cannot bind meaningless stop/trail/cost fractions as valid."""
+    from tools.strategy_discovery.labels import simulate_labels_with_endpoints
+
+    with pytest.raises(ValueError):
+        simulate_labels_with_endpoints(
+            _frame([100.0] * 3),
+            horizons=[1],
+            product_id="BTC-USD",
+            label_version="label_endpoint_causal_v2",
+            **overrides,
+        )

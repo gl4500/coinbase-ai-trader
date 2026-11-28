@@ -7,6 +7,19 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-11-28 - Opt-in bar-start ATR label model (C1)
+
+- Add `label_endpoint_causal_v2`: thresholds use the prior completed bar's ATR and
+  prior peak; the current high updates only the next bar's threshold. Gap-through
+  exits use the observed open as an explicitly unverified fill proxy.
+- Keep v1 as the default, preserving legacy label values, blockers and data digests.
+  Bind v2's model recipe and consumed open prices into a new endpoint identity.
+- Expose an explicit Phase 2 label-version choice; publication refuses existing
+  output targets and adapters verify version-specific identity/limitations.
+- All v2 records retain `execution_fill_unverified`; this is a research bar model,
+  not evidence of fills, profitability or deployment eligibility. No datasets rebuilt,
+  research screens run or backend runtime changed as part of the patch.
+
 ### 2026-11-20 - Snyk dependency scanning is weekly and advisory (operator decision)
 
 - The `snyk` job leaves the per-push `ci.yml` pipeline and the Security gate's `needs`. It

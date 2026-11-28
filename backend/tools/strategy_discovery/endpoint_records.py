@@ -17,10 +17,11 @@ Three things it deliberately does not establish:
   unknowable from OHLC, so it is `False`; for `horizon` the exit is the bar's close,
   so it is `True`. Neither value is a claim about execution, and `True` never means a
   fill was observed.
-* **Not causal.** The trail threshold reads the *current* bar's ATR, so a label can
+* **Version-specific model limitations.** In v1 the trail threshold reads the *current* bar's ATR, so a label can
   depend on information from after its own decision point. Every record of this
   simulation version therefore carries `CAUSALITY_BLOCKER`, which this validator
-  requires and can never clear.
+  requires and can never clear for v1. Opt-in v2 fixes thresholds from the prior
+  completed bar's ATR and prior peak, but still requires an execution-fill blocker.
 * **Not an artifact match by self-description.** A record agrees with itself by
   construction, so a self-declared `config_id` cannot attest its own embedded cap and
   a freshly recomputed self-hash proves nothing. Every binding is checked against an
@@ -39,6 +40,9 @@ from dataclasses import asdict, dataclass
 from typing import Any, Mapping, Optional, Sequence
 
 CAUSALITY_BLOCKER = "label_atr_contemporaneous_causality"
+LEGACY_LABEL_VERSION = "label_endpoint_v1"
+CAUSAL_LABEL_VERSION = "label_endpoint_causal_v2"
+EXECUTION_BLOCKER = "execution_fill_unverified"
 
 _EXIT_BASIS = {
     "horizon": "bar_close",
@@ -142,7 +146,7 @@ def validate_endpoint(
     """
     if not isinstance(record, LabelEndpoint):
         raise ValueError("record must be a LabelEndpoint")
-    _validate_blockers(record.blockers)
+    _validate_blockers(record.blockers, record.label_version)
     _validate_exit_semantics(record)
     _validate_bindings(record, expected)
     _validate_rows_and_clocks(record, source_bar_starts)
@@ -200,7 +204,8 @@ def _finite(value: Any, field: str) -> float:
     return float(value)
 
 
-def _validate_blockers(blockers: Any) -> None:
+def _validate_blockers(blockers: Any, label_version: str) -> None:
+    """Require the version-specific evidence limitation; never clear it during validation."""
     if not isinstance(blockers, tuple):
         raise ValueError(
             "blockers must be a tuple of names; a mutable sequence could "
@@ -211,19 +216,22 @@ def _validate_blockers(blockers: Any) -> None:
         names.append(_name(name, "blocker name"))
     if len(set(names)) != len(names):
         raise ValueError("blocker names must be unique")
-    if CAUSALITY_BLOCKER not in names:
+    required = EXECUTION_BLOCKER if label_version == CAUSAL_LABEL_VERSION else CAUSALITY_BLOCKER
+    if required not in names:
         raise ValueError(
-            f"every record of this simulation version must carry the {CAUSALITY_BLOCKER} "
-            f"blocker: the trail threshold reads the current bar's ATR, so labels can "
-            f"depend on information from after their own decision point"
+            f"every record of this simulation version must carry the {required} "
+            f"blocker; validation cannot clear a version's model limitations"
         )
 
 
 def _validate_exit_semantics(record: LabelEndpoint) -> None:
+    """Check the declared version's exit proxy, or raise ValueError without repairing it."""
     kind = record.exit_kind
     if not isinstance(kind, str) or kind not in _EXIT_BASIS:
         raise ValueError(f"exit_kind must be one of {sorted(_EXIT_BASIS)}, got {kind!r}")
-    if record.exit_price_basis != _EXIT_BASIS[kind]:
+    causal = record.label_version == CAUSAL_LABEL_VERSION
+    gap = causal and kind != "horizon" and record.exit_price_basis == "assumed_gap_open"
+    if record.exit_price_basis != _EXIT_BASIS[kind] and not gap:
         raise ValueError(
             f"exit_price_basis {record.exit_price_basis!r} does not match exit_kind "
             f"{kind!r}; expected {_EXIT_BASIS[kind]!r}"
@@ -238,7 +246,7 @@ def _validate_exit_semantics(record: LabelEndpoint) -> None:
             f"intrabar_timing_known must be {expected_known} for a {kind!r} exit; an OHLC "
             f"bar records four prices and no ordering, and this field never asserts a fill"
         )
-    if kind == "trail":
+    if kind == "trail" and not causal:
         # Type first: an unhashable value would raise TypeError from set membership,
         # escaping this module's promise to signal every rejection as ValueError.
         if not isinstance(record.intrabar_order_assumption, str):

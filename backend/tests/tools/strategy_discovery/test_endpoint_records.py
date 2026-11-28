@@ -50,6 +50,20 @@ _SOURCE = {0: 0, 1: _H, 2: 2 * _H, 3: 3 * _H, 4: 4 * _H}
 _DATA_ID = "sha256:frame-abc"
 
 
+@pytest.mark.parametrize("basis", ["assumed_trail_level", "assumed_gap_open"])
+def test_causal_v2_endpoint_uses_new_model_blocker_without_intrabar_order(basis: str) -> None:
+    """Only v2 can attest lagged thresholds without the legacy high-before-low order."""
+    record = _endpoint(
+        label_version="label_endpoint_causal_v2",
+        exit_kind="trail",
+        exit_price_basis=basis,
+        intrabar_timing_known=False,
+        blockers=("execution_fill_unverified",),
+    )
+    expected = _context(record, label_version=record.label_version)
+    assert validate_endpoint(record, source_bar_starts=_SOURCE, expected=expected) == record
+
+
 def _endpoint(**over):
     """Valid horizon exit: enter row 0, exit row 2, horizon 2, cap 168."""
     base = dict(

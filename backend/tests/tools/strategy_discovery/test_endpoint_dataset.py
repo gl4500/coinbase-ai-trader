@@ -52,6 +52,35 @@ from tools.strategy_discovery.endpoint_records import CAUSALITY_BLOCKER  # noqa:
 from tools.strategy_discovery.labels import simulate_labels_with_endpoints  # noqa: E402
 
 _H = 3_600_000
+
+
+def test_c1_v1_identity_is_frozen_and_v2_identity_binds_opens() -> None:
+    """The main cfc7d3b two-row fixture stays bit-identical; v2 inputs get new identities."""
+    common = dict(
+        product_id="BTC-USD",
+        bar_duration_ms=_H,
+        timestamps=[0, _H],
+        closes=[100.0] * 2,
+        highs=[100.0] * 2,
+        lows=[100.0] * 2,
+        atr_pcts=[0.02] * 2,
+        feature_recipe="atr14_pct_wilder_v1",
+        config={
+            "stop_loss_pct": 0.08,
+            "atr_trail_floor": 0.06,
+            "max_hold_bars": 168,
+            "round_trip_fee": 0.012,
+        },
+    )
+    legacy = build_data_id(**common)
+    assert legacy == "sha256:3c5753dc0425ed65ed7d4fe184dd1346ee7890c5aded3a638b3d689b52f36e17"
+    first = build_data_id(**common, opens=[100.0, 100.0])
+    second = build_data_id(**common, opens=[100.0, 99.0])
+    assert len({legacy, first, second}) == 3
+    with pytest.raises(ValueError):
+        build_data_id(**common, opens=[100.0])
+
+
 _FLOOR = 0.06
 _ROWS = [
     (100.0, 100.0, 100.0, _FLOOR),
