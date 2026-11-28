@@ -7,12 +7,22 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-11-28 - Correct the Codex live-guard matcher diagnosis (SWCFG-D4)
+
+- Official documentation and the source for installed Codex 0.171.0 identify shell
+  hook payloads as `Bash` with `tool_input.command`, including unified exec.
+  Document why the existing `^Bash$` matcher is correct for that contract.
+- Record a safe simulated-payload denial and its limits: native dispatch of the
+  earlier unblocked probe remains unresolved. No matcher, guard, trust or runtime
+  settings changed; no process-termination probe repeated.
+
 ### 2026-11-28 - US futures cost, funding and margin model (research input, docs only)
 
 - New `docs/specs/2026-11-28-futures-cost-model.md`. It grades each fact as verified (CFTC filings,
   developer docs) or snippet-only (help pages blocked to automated fetch). It models fees as two scenarios,
   not a point value.
-- Verified: CDE Non-Professional exchange fee $0.10/side/contract; BIP size 0.01 BTC; funding formula,
+- Verified: CDE nano exchange fee $0.10/side/contract (Pro and Non-Pro); no screen may pass on
+  unverified account fees; BIP size 0.01 BTC; funding formula,
   hourly accrual, longs pay when positive, no cap; no historical CDE funding endpoint found.
 - Illustrative: if the snippet-only retail fee is confirmed, a BTC round trip costs about 0.05-0.10%
   vs 1.8% at the spot Intro tier. Funding, which is unknown, may dominate for longer holds.
