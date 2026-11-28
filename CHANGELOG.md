@@ -7,6 +7,13 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
+
+- Recommend keeping the frozen-policy evidence contract: it addresses funded-policy
+  attribution and campaign holdout discipline, distinct from search diagnostics.
+- Update merged prerequisite status against main `cfc7d3b` and require label/endpoint
+  version identity in the evidence manifest. No report producer or screen is run.
+
 ### 2026-11-20 - Snyk dependency scanning is weekly and advisory (operator decision)
 
 - The `snyk` job leaves the per-push `ci.yml` pipeline and the Security gate's `needs`. It
