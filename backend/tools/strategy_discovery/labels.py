@@ -21,6 +21,12 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from tools.strategy_discovery.endpoint_records import (
+    CAUSAL_LABEL_VERSION,
+    EXECUTION_BLOCKER,
+    LEGACY_LABEL_VERSION,
+)
+
 if TYPE_CHECKING:
     from tools.strategy_discovery.endpoint_records import LabelEndpoint
 
@@ -47,6 +53,7 @@ class _SimResult:
     pnl: float
     exit_offset: Optional[int]
     exit_kind: Optional[str]
+    price_basis: Optional[str] = None
 
     @property
     def available(self) -> bool:
@@ -185,8 +192,72 @@ def _validated_bar_starts(series: pd.Series) -> np.ndarray:
     return out
 
 
-LABEL_VERSION = "label_endpoint_v1"
+LABEL_VERSION = LEGACY_LABEL_VERSION
 COST_VERSION = "round_trip_fee_v1"
+
+
+def _simulate_one_causal(
+    entry_idx: int,
+    horizon: int,
+    closes: np.ndarray,
+    highs: np.ndarray,
+    lows: np.ndarray,
+    atr_pcts: np.ndarray,
+    stop_loss_pct: float,
+    atr_trail_floor: float,
+    max_hold_bars: int,
+    round_trip_fee: float,
+    *,
+    opens: np.ndarray,
+) -> _SimResult:
+    """Return a bar-start-threshold research proxy, not an executable fill.
+
+    ATR and peak are known before each tested bar. A gap through the higher of
+    stop/trail levels uses that bar's open; otherwise a touched level is assumed.
+    The current high updates the NEXT bar's peak only. A full configured horizon
+    must fit, as in v1; otherwise return an unavailable result without an exit.
+    Arrays/config are validated by the public publication API before this helper.
+    """
+    cap = min(horizon, max_hold_bars)
+    if entry_idx + cap >= len(closes):
+        return _SimResult(float("nan"), None, None)
+    entry = float(closes[entry_idx])
+    peak = entry
+    stop = entry * (1.0 - stop_loss_pct)
+    for offset in range(1, cap + 1):
+        position = entry_idx + offset
+        atr = float(atr_pcts[position - 1])
+        trail = peak * (1.0 - max(atr if math.isfinite(atr) else atr_trail_floor, atr_trail_floor))
+        level = max(stop, trail)
+        kind = "stop" if stop >= trail else "trail"
+        opening = float(opens[position])
+        if opening <= level:
+            return _SimResult(
+                opening / entry - 1.0 - round_trip_fee, offset, kind, "assumed_gap_open"
+            )
+        if float(lows[position]) <= level:
+            return _SimResult(level / entry - 1.0 - round_trip_fee, offset, kind)
+        peak = max(peak, float(highs[position]))
+    return _SimResult(float(closes[entry_idx + cap]) / entry - 1.0 - round_trip_fee, cap, "horizon")
+
+
+def _causal_opens(df: pd.DataFrame, bar_duration_ms: int) -> np.ndarray:
+    """Return finite positive OHLC opens for v2, or raise ValueError for invalid bars.
+
+    A prior row must be completed before the next row starts. Reject overlapping
+    source bars; gaps remain explicit source-clock gaps, not fabricated history.
+    """
+    for column in ("open", "high", "low", "close"):
+        values = df[column].to_numpy(dtype="float64")
+        if not np.isfinite(values).all() or (values <= 0).any():
+            raise ValueError(f"causal labels require finite positive {column}")
+    if (df["low"] > df[["open", "close"]].min(axis=1)).any() or (
+        df["high"] < df[["open", "close"]].max(axis=1)
+    ).any():
+        raise ValueError("causal labels require low <= open/close <= high")
+    if (df["ts"].diff().dropna() < bar_duration_ms).any():
+        raise ValueError("causal labels require non-overlapping completed bars")
+    return df["open"].to_numpy(dtype="float64")
 
 
 def simulate_labels_with_endpoints(
@@ -201,6 +272,7 @@ def simulate_labels_with_endpoints(
     bar_duration_ms: int = 3_600_000,
     feature_recipe: str = "atr14_pct_wilder_v1",
     with_dispositions: bool = False,
+    label_version: str = LABEL_VERSION,
 ) -> (
     tuple[pd.DataFrame, list[LabelEndpoint]]
     | tuple[pd.DataFrame, list[LabelEndpoint], dict[str, int]]
@@ -214,12 +286,17 @@ def simulate_labels_with_endpoints(
     `bar_duration_ms` is **declared**, never inferred from row spacing: the next row
     may itself be missing, so spacing cannot establish a bar's duration.
 
-    Publication only. It does not change any label value, does not address the
-    contemporaneous-ATR causality defect (every record declares that blocker), and
-    makes no claim about fills or intrabar timing.
+    Default v1 is unchanged publication of legacy labels and its causality blocker.
+    Opt-in v2 uses previous-completed-bar ATR/prior peak, with no high-before-low
+    assumption; consumed opens and model version enter a new dataset identity.
+    V2 raises ValueError for invalid OHLC, overlapping bars or unsupported versions.
+    Both versions are research proxies and make no claim about observed fills.
     """
     from tools.strategy_discovery.endpoint_dataset import build_data_id
     from tools.strategy_discovery.endpoint_records import CAUSALITY_BLOCKER, LabelEndpoint
+
+    if label_version not in (LABEL_VERSION, CAUSAL_LABEL_VERSION):
+        raise ValueError(f"unsupported label_version: {label_version!r}")
 
     if (
         not isinstance(product_id, str)
@@ -257,6 +334,11 @@ def simulate_labels_with_endpoints(
                 f"each horizon must be a positive int without coercion, got "
                 f"{horizon!r} ({type(horizon).__name__}); a bool would become 1"
             )
+    if label_version == CAUSAL_LABEL_VERSION:
+        if not 0.0 < stop_loss_pct < 1.0 or not 0.0 <= atr_trail_floor < 1.0:
+            raise ValueError("causal stop_loss_pct must be in (0,1), trail floor in [0,1)")
+        if round_trip_fee < 0.0:
+            raise ValueError("causal round_trip_fee must be nonnegative")
     labelled = df.copy()
     closes = labelled["close"].to_numpy(dtype="float64")
     highs = labelled["high"].to_numpy(dtype="float64")
@@ -266,6 +348,9 @@ def simulate_labels_with_endpoints(
     # so a fractional ts would publish a bar start that does not describe the frame
     # while every internal check still passed.
     starts = _validated_bar_starts(labelled["ts"])
+    opens = (
+        _causal_opens(labelled, bar_duration_ms) if label_version == CAUSAL_LABEL_VERSION else None
+    )
     n = len(labelled)
     # The candidate frame carries its own row identity, so any later filtering has
     # something to preserve rather than having to reconstruct positions.
@@ -277,6 +362,8 @@ def simulate_labels_with_endpoints(
         "max_hold_bars": max_hold_bars,
         "round_trip_fee": round_trip_fee,
     }
+    if label_version == CAUSAL_LABEL_VERSION:
+        config["model_version"] = 2
     data_id = build_data_id(
         product_id=product_id,
         bar_duration_ms=bar_duration_ms,
@@ -287,6 +374,7 @@ def simulate_labels_with_endpoints(
         atr_pcts=atr_pcts,
         feature_recipe=feature_recipe,
         config=config,
+        opens=opens,
     )
     config_id = data_id  # the config is bound into data_id; kept explicit for readers
 
@@ -298,7 +386,8 @@ def simulate_labels_with_endpoints(
     for h in horizons_list:
         col = np.empty(n, dtype="float64")
         for i in range(n):
-            result = _simulate_one(
+            simulator = _simulate_one if opens is None else _simulate_one_causal
+            result = simulator(
                 i,
                 h,
                 closes,
@@ -309,6 +398,7 @@ def simulate_labels_with_endpoints(
                 atr_trail_floor,
                 max_hold_bars,
                 round_trip_fee,
+                **({} if opens is None else {"opens": opens}),
             )
             col[i] = result.pnl
             if not result.available:
@@ -325,7 +415,7 @@ def simulate_labels_with_endpoints(
                     product_id=product_id,
                     horizon=int(h),
                     data_id=data_id,
-                    label_version=LABEL_VERSION,
+                    label_version=label_version,
                     cost_version=COST_VERSION,
                     config_id=config_id,
                     label_value=float(result.pnl),
@@ -339,12 +429,12 @@ def simulate_labels_with_endpoints(
                     entry_available_at=int(starts[i]) + int(bar_duration_ms),
                     exit_observable_at=int(starts[exit_row]) + int(bar_duration_ms),
                     exit_kind=result.exit_kind,
-                    exit_price_basis=_EXIT_BASIS[result.exit_kind],
+                    exit_price_basis=result.price_basis or _EXIT_BASIS[result.exit_kind],
                     intrabar_timing_known=result.exit_kind == "horizon",
                     intrabar_order_assumption=(
-                        "high_before_low" if result.exit_kind == "trail" else None
+                        "high_before_low" if result.exit_kind == "trail" and opens is None else None
                     ),
-                    blockers=(CAUSALITY_BLOCKER,),
+                    blockers=(CAUSALITY_BLOCKER,) if opens is None else (EXECUTION_BLOCKER,),
                 )
             )
         labelled[f"label_h{h}"] = col

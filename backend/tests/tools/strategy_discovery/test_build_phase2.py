@@ -29,6 +29,36 @@ _HOUR_S = 3_600
 _DAY_S = 86_400
 
 
+def test_phase2_causal_version_publishes_separate_identity_without_rewriting_legacy(
+    tmp_path: Path,
+) -> None:
+    """Opt-in v2 must carry its model through parquet, sidecar and validated endpoints."""
+    pid = "FOO-USD"
+    history, marketcap = tmp_path / "history", tmp_path / "marketcap"
+    supply = tmp_path / "supply.parquet"
+    _write_history_parquet(history / f"{pid}.parquet")
+    _write_marketcap_parquet(marketcap / f"{pid}.parquet")
+    _write_supply_snapshot(supply, pid)
+    legacy, causal = tmp_path / "legacy", tmp_path / "causal"
+    build_phase2_for_pid(pid, history, marketcap, supply, legacy)
+    legacy_bytes = (legacy / f"{pid}.parquet").read_bytes()
+    build_phase2_for_pid(
+        pid, history, marketcap, supply, causal, label_version="label_endpoint_causal_v2"
+    )
+    sidecar = json.loads((causal / f"{pid}.endpoints.json").read_text())
+    old = json.loads((legacy / f"{pid}.endpoints.json").read_text())
+    frame = pq.read_table(causal / f"{pid}.parquet").to_pandas()
+    checked = load_validated_endpoints(
+        causal / "endpoints" / pid, frame=frame, sidecar=sidecar, product_id=pid
+    )
+    assert sidecar["label_version"] == "label_endpoint_causal_v2"
+    assert sidecar["exit_config"]["model_version"] == 2
+    assert old["label_version"] == "label_endpoint_v1"
+    assert old["data_id"] != checked.data_id
+    assert all(r.blockers == ("execution_fill_unverified",) for r in checked.records)
+    assert (legacy / f"{pid}.parquet").read_bytes() == legacy_bytes
+
+
 def _write_history_parquet(path: Path, n_hours: int = 400, start_day_s: int = 1_000 * _DAY_S):
     rng = np.random.default_rng(11)
     close = 100.0 + rng.normal(0.0, 0.5, size=n_hours).cumsum()

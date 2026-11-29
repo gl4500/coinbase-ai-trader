@@ -7,6 +7,19 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-11-28 - Opt-in bar-start ATR label model (C1)
+
+- Add `label_endpoint_causal_v2`: thresholds use the prior completed bar's ATR and
+  prior peak; the current high updates only the next bar's threshold. Gap-through
+  exits use the observed open as an explicitly unverified fill proxy.
+- Keep v1 as the default, preserving legacy label values, blockers and data digests.
+  Bind v2's model recipe and consumed open prices into a new endpoint identity.
+- Expose an explicit Phase 2 label-version choice; publication refuses existing
+  output targets and adapters verify version-specific identity/limitations.
+- All v2 records retain `execution_fill_unverified`; this is a research bar model,
+  not evidence of fills, profitability or deployment eligibility. No datasets rebuilt,
+  research screens run or backend runtime changed as part of the patch.
+
 ### 2026-11-28 - Correct the Codex live-guard matcher diagnosis (SWCFG-D4)
 
 - Official documentation and the source for installed Codex 0.171.0 identify shell
@@ -15,6 +28,21 @@ Format: reverse-chronological by session date.
 - Record a safe simulated-payload denial and its limits: native dispatch of the
   earlier unblocked probe remains unresolved. No matcher, guard, trust or runtime
   settings changed; no process-termination probe repeated.
+
+### 2026-11-23 - Search diagnostics contract follows published endpoints (PR #71)
+
+- Correct the proposed contract's legacy clock-based claims against main `cfc7d3b`:
+  current mining requires endpoint publications and contiguous input; portfolio exit
+  accounting uses observable endpoints. Keep the clock mismatch as a legacy-artifact
+  blocker and require per-pair publication identity without profitability claims.
+- Add missing/invalid endpoint and timestamp error dispositions while preserving
+  exception propagation. Preserve every fold's fitting evidence and identify the exact
+  last qualifying fold/leaf summary used by an emitted profile.
+- Update merged/open specification references and target main. Documentation only;
+  no miner, collector, archive, model or live-backend behavior changes.
+- Review R1 (2026-11-28): require originating-stage evidence for error codes, with
+  collision fixtures for timestamps, sidecars and vanished parquet inputs; exception
+  class alone cannot identify the failed check.
 
 ### 2026-11-28 - US futures cost, funding and margin model (research input, docs only)
 

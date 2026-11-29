@@ -38,6 +38,7 @@ from tools.strategy_discovery.labels import (  # noqa: E402
     _DEFAULT_MAX_HOLD_BARS,
     _DEFAULT_ROUND_TRIP_FEE,
     _DEFAULT_STOP_LOSS_PCT,
+    CAUSAL_LABEL_VERSION,
     COST_VERSION,
     LABEL_VERSION,
     simulate_labels_with_endpoints,
@@ -113,6 +114,8 @@ def build_phase2_for_pid(
     marketcap_dir: Path,
     supply_path: Path,
     output_dir: Path,
+    *,
+    label_version: str = LABEL_VERSION,
 ) -> BuildResult:
     """End-to-end Phase 2 build for one pid. Writes output_dir/{pid}.parquet.
 
@@ -123,6 +126,8 @@ def build_phase2_for_pid(
     not rolled back. One writer per output root is assumed, not enforced.
     """
     _refuse_occupied(Path(output_dir), [pid])
+    if label_version not in (LABEL_VERSION, CAUSAL_LABEL_VERSION):
+        raise ValueError(f"unsupported label_version: {label_version!r}")
     history_path = Path(history_dir) / f"{pid}.parquet"
     marketcap_path = Path(marketcap_dir) / f"{pid}.parquet"
     if not history_path.exists():
@@ -153,6 +158,7 @@ def build_phase2_for_pid(
         horizons=list(_DEFAULT_HORIZONS),
         product_id=pid,
         with_dispositions=True,
+        label_version=label_version,
     )
 
     df_labeled["pid"] = pid
@@ -224,7 +230,7 @@ def _publish_endpoints(
         "horizons": sorted(int(h) for h in declared_horizons),
         "bar_duration_ms": int(endpoints[0].bar_duration_ms),
         "feature_recipe": _FEATURE_RECIPE,
-        "label_version": LABEL_VERSION,
+        "label_version": endpoints[0].label_version,
         "cost_version": COST_VERSION,
         # The CONFIGURED cap, which is not a horizon. A consumer that rebuilt it from a
         # record's own horizon would reject every valid short-horizon record.
@@ -236,6 +242,8 @@ def _publish_endpoints(
         },
         "record_digests": {f"{e.horizon}:{e.entry_row_id}": endpoint_digest(e) for e in endpoints},
     }
+    if endpoints[0].label_version == CAUSAL_LABEL_VERSION:
+        sidecar["exit_config"]["model_version"] = 2
     # Same-directory temp then os.replace: a half-written sidecar would be a parse error
     # at best, and a plausible-looking partial document at worst.
     # Exclusive create: an existing temp is someone else's evidence and is never
@@ -297,6 +305,8 @@ def build_phase2_for_universe(
     marketcap_dir: Optional[Path] = None,
     supply_path: Optional[Path] = None,
     output_dir: Optional[Path] = None,
+    *,
+    label_version: str = LABEL_VERSION,
 ) -> List[BuildResult]:
     """Iterate every pid in the universe JSON; collect per-pid BuildResults.
 
@@ -319,6 +329,7 @@ def build_phase2_for_universe(
                 marketcap_dir,
                 supply_path,
                 output_dir,
+                label_version=label_version,
             )
         )
     return results
@@ -343,6 +354,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--marketcap-dir", default=None)
     parser.add_argument("--supply", default=None)
     parser.add_argument("--output-dir", default=None)
+    parser.add_argument(
+        "--label-version", choices=(LABEL_VERSION, CAUSAL_LABEL_VERSION), default=LABEL_VERSION
+    )
     args = parser.parse_args(argv)
 
     results = build_phase2_for_universe(
@@ -351,6 +365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         marketcap_dir=Path(args.marketcap_dir) if args.marketcap_dir else None,
         supply_path=Path(args.supply) if args.supply else None,
         output_dir=Path(args.output_dir) if args.output_dir else None,
+        label_version=args.label_version,
     )
     n_ok = sum(1 for r in results if r.error is None)
     n_err = len(results) - n_ok
