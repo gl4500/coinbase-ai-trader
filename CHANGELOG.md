@@ -44,6 +44,19 @@ Format: reverse-chronological by session date.
   collision fixtures for timestamps, sidecars and vanished parquet inputs; exception
   class alone cannot identify the failed check.
 
+### 2026-11-28 - US futures cost, funding and margin model (research input, docs only)
+
+- New `docs/specs/2026-11-28-futures-cost-model.md`. It grades each fact as verified (CFTC filings,
+  developer docs) or snippet-only (help pages blocked to automated fetch). It models fees as two scenarios,
+  not a point value.
+- Verified: CDE nano exchange fee $0.10/side/contract (Pro and Non-Pro); no screen may pass on
+  unverified account fees; BIP size 0.01 BTC; funding formula,
+  hourly accrual, longs pay when positive, no cap; no historical CDE funding endpoint found.
+- Illustrative: if the snippet-only retail fee is confirmed, a BTC round trip costs about 0.05-0.10%
+  vs 1.8% at the spot Intro tier. Funding, which is unknown, may dominate for longer holds.
+- Open items O1-O6 need the operator or new approved collectors. No account, order, data collection
+  or backend change. Any later screen follows the 58.102 forward-only, one-rule constraint.
+
 ### 2026-11-20 - Snyk dependency scanning is weekly and advisory (operator decision)
 
 - The `snyk` job leaves the per-push `ci.yml` pipeline and the Security gate's `needs`. It
