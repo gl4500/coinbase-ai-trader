@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 DATA_ID_VERSION = "endpoint_data_id_v1"
+CAUSAL_DATA_ID_VERSION = "endpoint_data_id_v2"
 
 _NON_FINITE = {"nan": "nan", "inf": "inf", "-inf": "-inf"}
 
@@ -44,6 +45,7 @@ def build_data_id(
     atr_pcts: Sequence[float],
     feature_recipe: str,
     config: Mapping[str, Any],
+    opens: Sequence[float] | None = None,
 ) -> str:
     """Digest the identity of the inputs a published endpoint depends on.
 
@@ -53,7 +55,9 @@ def build_data_id(
 
     Two frames with identical prices but different timestamps, a different declared
     duration, a different ATR column, a different feature recipe, or a different exit
-    config all receive different identities.
+    config all receive different identities. Supplying consumed open prices selects
+    the v2 identity domain and binds those prices; omitting them preserves v1 bytes.
+    Raises ValueError for invalid declarations or array-length disagreement.
     """
     if not isinstance(product_id, str) or not product_id.strip():
         raise ValueError("product_id must be a nonempty string")
@@ -65,6 +69,8 @@ def build_data_id(
         raise ValueError("config is required: the exit parameters shape every endpoint")
 
     lengths = {len(timestamps), len(closes), len(highs), len(lows), len(atr_pcts)}
+    if opens is not None:
+        lengths.add(len(opens))
     if len(lengths) != 1:
         raise ValueError("every consumed array must have the same length as the frame")
 
@@ -83,6 +89,9 @@ def build_data_id(
         "atr_pcts": _encode_floats(atr_pcts, "atr_pcts"),
         "config": {key: _encode_float(config[key]) for key in sorted(config)},
     }
+    if opens is not None:
+        body["version"] = CAUSAL_DATA_ID_VERSION
+        body["opens"] = _encode_floats(opens, "opens")
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -296,7 +305,9 @@ def load_dataset(
     stays True and the records keep their blockers.
     """
     from tools.strategy_discovery.endpoint_records import (
+        CAUSAL_LABEL_VERSION,
         CAUSALITY_BLOCKER,
+        EXECUTION_BLOCKER,
         LabelEndpoint,
     )
 
@@ -400,10 +411,13 @@ def load_dataset(
                     f"externally anchored manifest declares {manifest.get(name)!r}; the "
                     f"header being anchored does not make the rows anchored"
                 )
-        if CAUSALITY_BLOCKER not in tuple(row["blockers"]):
+        required_blocker = (
+            EXECUTION_BLOCKER if row["label_version"] == CAUSAL_LABEL_VERSION else CAUSALITY_BLOCKER
+        )
+        if required_blocker not in tuple(row["blockers"]):
             raise ValueError(
                 f"dataset row {position} is missing the mandatory blocker "
-                f"{CAUSALITY_BLOCKER}; a load that accepts a record without it would "
+                f"{required_blocker}; a load that accepts a record without it would "
                 f"launder a non-causal label into usable evidence"
             )
         # Key field types are checked BEFORE a key is built from them: a JSON array
@@ -563,22 +577,32 @@ def _validated_header(endpoints: Sequence[Any], data_id: str) -> dict:
     """The publication-wide header, validated against the endpoints, not copied from them.
 
     `data_id` arrives from the caller and every row must match it; `label_version` must
-    match the version this code produces. `cost_version` and `config_id` are required to
+    be a supported homogeneous model version. `cost_version` and `config_id` are required to
     be homogeneous, so a single substituted row cannot hide behind well-formed
     neighbours. What this does NOT establish is that `config_id` describes the RIGHT
     config -- that is semantics, and needs independently sourced config context.
     """
-    from tools.strategy_discovery.endpoint_records import CAUSALITY_BLOCKER
-    from tools.strategy_discovery.labels import LABEL_VERSION
+    from tools.strategy_discovery.endpoint_records import (
+        CAUSAL_LABEL_VERSION,
+        CAUSALITY_BLOCKER,
+        EXECUTION_BLOCKER,
+        LEGACY_LABEL_VERSION,
+    )
 
     if not isinstance(data_id, str) or not data_id.strip():
         raise ValueError("data_id must be a non-empty str naming the source frame")
 
-    header = {"data_id": data_id, "label_version": LABEL_VERSION}
+    if not endpoints:
+        raise ValueError("cannot publish an empty endpoint set")
+    version = endpoints[0].label_version
+    if version not in (LEGACY_LABEL_VERSION, CAUSAL_LABEL_VERSION):
+        raise ValueError(f"unsupported label_version: {version!r}")
+    required_blocker = EXECUTION_BLOCKER if version == CAUSAL_LABEL_VERSION else CAUSALITY_BLOCKER
+    header = {"data_id": data_id, "label_version": version}
     for position, endpoint in enumerate(endpoints):
         for name, expected in (
             ("data_id", data_id),
-            ("label_version", LABEL_VERSION),
+            ("label_version", version),
         ):
             actual = getattr(endpoint, name)
             if actual != expected:
@@ -606,7 +630,7 @@ def _validated_header(endpoints: Sequence[Any], data_id: str) -> dict:
                 f"record {position} has a non-finite label_value {label!r}; a non-finite "
                 f"label is a disposition to report, never a published endpoint"
             )
-        if CAUSALITY_BLOCKER not in tuple(endpoint.blockers):
+        if required_blocker not in tuple(endpoint.blockers):
             raise ValueError(
                 f"record {position} is missing the mandatory blocker "
                 f"{CAUSALITY_BLOCKER}; this label version is not causal and no record "
