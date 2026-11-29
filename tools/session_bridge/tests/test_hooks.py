@@ -40,7 +40,9 @@ class InScopeTests(unittest.TestCase):
 
     def test_extended_length_unc_paths_are_normalized(self):
         unc_root = Path(r"\\server\share\polymarket_app")
-        self.assertTrue(in_scope("\\\\?\\UNC\\server\\share\\polymarket_app\\backend", unc_root, HOME))
+        self.assertTrue(
+            in_scope("\\\\?\\UNC\\server\\share\\polymarket_app\\backend", unc_root, HOME)
+        )
         self.assertFalse(in_scope("\\\\?\\UNC\\server\\share\\other", unc_root, HOME))
 
     def test_extended_length_root_and_home_operands_are_normalized(self):
@@ -66,10 +68,12 @@ class InScopeTests(unittest.TestCase):
         self.assertTrue(in_scope("C:\\Users\\gl450\\polymarket_app", ROOT, dev_home))
 
     def test_device_namespace_paths_are_rejected(self):
-        for cwd in ("\\\\.\\C:\\Users\\gl450\\polymarket_app",
-                    "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Users\\gl450\\polymarket_app",
-                    "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\Users\\gl450\\polymarket_app",
-                    "//./C:/Users/gl450/polymarket_app"):
+        for cwd in (
+            "\\\\.\\C:\\Users\\gl450\\polymarket_app",
+            "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Users\\gl450\\polymarket_app",
+            "\\\\?\\Volume{01234567-89ab-cdef-0123-456789abcdef}\\Users\\gl450\\polymarket_app",
+            "//./C:/Users/gl450/polymarket_app",
+        ):
             self.assertFalse(in_scope(cwd, ROOT, HOME), cwd)
 
 
@@ -86,7 +90,9 @@ class HandleHookScopeTests(unittest.TestCase):
         event = {"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": cwd}
         out = io.StringIO()
         with mock.patch("sys.stdin", io.StringIO(json.dumps(event))), redirect_stdout(out):
-            handle_hook(self.db, "claude", ROOT / "tools/session_bridge/bridge.py", root=ROOT, home=HOME)
+            handle_hook(
+                self.db, "claude", ROOT / "tools/session_bridge/bridge.py", root=ROOT, home=HOME
+            )
         return out.getvalue()
 
     def test_out_of_scope_session_gets_nothing_and_is_not_registered(self):

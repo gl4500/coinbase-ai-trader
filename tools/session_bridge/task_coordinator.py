@@ -277,7 +277,11 @@ class TaskCoordinator:
             code, detail = self.queue(target, prompt)
         except Exception as exc:
             # The CLI may have accepted the message before failing; never retry blindly.
-            return 1, f"thread {target}: queue raised {type(exc).__name__}: {exc}", "delivery_uncertain"
+            return (
+                1,
+                f"thread {target}: queue raised {type(exc).__name__}: {exc}",
+                "delivery_uncertain",
+            )
         return code, f"thread {target}: {detail}", "queued" if code == 0 else "delivery_uncertain"
 
     def recover_in_flight(self) -> int:
@@ -326,8 +330,13 @@ class TaskCoordinator:
                 continue
             code, detail, state = self._queue_to(target, message_id, sender)
             self._finish_dispatch(message_id, state, detail)
-            event = {"message_id": message_id, "sender": sender, "recipient": recipient,
-                     "state": state, "detail": detail}
+            event = {
+                "message_id": message_id,
+                "sender": sender,
+                "recipient": recipient,
+                "state": state,
+                "detail": detail,
+            }
             self.on_event(event)
             events.append(event)
         return events
@@ -352,12 +361,12 @@ class TaskCoordinator:
                 continue
 
             if target:
-                code, detail, state = self._queue_to(target, message_id, row["sender"])
+                _code, detail, state = self._queue_to(target, message_id, row["sender"])
             elif row["recipient"] == "claude":
                 # The existing Claude hook surfaces the mailbox on its next turn. Do not
                 # invoke `claude --resume`: if that session is already live, the CLI can
                 # create a parallel copy, which this coordinator must not do.
-                code, detail, state = (
+                _code, detail, state = (
                     0,
                     "available in mailbox; existing Claude hook will surface it on next turn",
                     "mailbox_notice",
@@ -365,7 +374,7 @@ class TaskCoordinator:
             else:
                 # No delivery was attempted, so this is retried when a Codex session registers
                 # (MCP can start the coordinator before the Codex hook has run).
-                code, detail, state = (
+                _code, detail, state = (
                     0,
                     "no recent Codex session registered; will queue when one registers",
                     "pending_target",
@@ -407,7 +416,9 @@ class TaskCoordinator:
             "state_db": str(self.state_path),
             "codex_thread_configured": bool(self.codex_thread),
             "codex_thread": target,
-            "codex_thread_hint": None if target else (
+            "codex_thread_hint": None
+            if target
+            else (
                 "no Codex session registered in the last 24h - start Codex in polymarket_app and "
                 "trust the session-link hook (/hooks or ~/.codex/config.toml [hooks.state])"
             ),
@@ -438,7 +449,11 @@ def run(
             try:
                 coordinator.process_once()
             except Exception as exc:
-                print(f"coordinator cycle failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                print(
+                    f"coordinator cycle failed: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             time.sleep(poll_seconds)
     finally:
         lock.close()
