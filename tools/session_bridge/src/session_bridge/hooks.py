@@ -49,7 +49,9 @@ def in_scope(cwd: str, root: Path) -> bool:
     return here == base or here.startswith(base + os.sep)
 
 
-def handle_hook(database, role, launcher, root=None):
+def handle_hook(
+    database: str | Path, role: str, launcher: str | Path, root: str | Path | None = None
+) -> None:
     try:
         event = json.load(sys.stdin)
         name = event.get("hook_event_name", "")

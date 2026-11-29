@@ -315,7 +315,7 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
         found = resolve_codex_thread(self.mailbox, self.REPO, now)
         self.assertEqual(found["session_id"], "repo-thread")
 
-    def test_home_only_sessions_are_never_a_target(self):
+    def test_home_only_sessions_are_never_a_target(self) -> None:
         # SWCFG-D1 option A: recent or old bare-home rows are history, not targets (no purge).
         now = 1_000_000.0
         self.register("codex", "home-recent", str(self.HOME), now - 60)
@@ -323,7 +323,7 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
         self.register("codex", "other-repo", str(self.HOME / "trading_app"), now - 1)
         self.assertIsNone(resolve_codex_thread(self.mailbox, self.REPO, now))
 
-    def test_home_only_sessions_leave_mail_pending(self):
+    def test_home_only_sessions_leave_mail_pending(self) -> None:
         self.register("codex", "home-thread", str(self.HOME), time.time() - 5)
         self.claude.send("codex", "please review", "home-only-1")
         events = []
@@ -338,7 +338,7 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
         coordinator.process_once()
         self.assertEqual(events[0]["state"], "pending_target")
 
-    def test_explicit_thread_is_used_when_only_home_sessions_exist(self):
+    def test_explicit_thread_is_used_when_only_home_sessions_exist(self) -> None:
         self.register("codex", "home-thread", str(self.HOME), time.time())
         self.claude.send("codex", "please review", "home-only-2")
         queued = []

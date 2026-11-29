@@ -156,7 +156,7 @@ class TaskCoordinator:
         include_existing: bool = False,
         root: Path = ROOT,
         clock: Callable[[], float] = time.time,
-    ):
+    ) -> None:
         self.mailbox_path = Path(mailbox_path)
         self.state_path = Path(state_path)
         self.codex_thread = codex_thread

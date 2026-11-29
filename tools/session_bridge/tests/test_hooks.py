@@ -14,18 +14,18 @@ HOME = Path(r"C:\Users\gl450")
 
 
 class InScopeTests(unittest.TestCase):
-    def test_root_descendant_and_in_root_worktrees_are_in_scope(self):
+    def test_root_descendant_and_in_root_worktrees_are_in_scope(self) -> None:
         self.assertTrue(in_scope(str(ROOT), ROOT))
         self.assertTrue(in_scope(str(ROOT / "backend"), ROOT))
         self.assertTrue(in_scope(str(ROOT / ".claude/worktrees/x/backend"), ROOT))
         self.assertTrue(in_scope(str(ROOT / ".codex/worktrees/y"), ROOT))
 
-    def test_bare_home_is_out_of_scope(self):
+    def test_bare_home_is_out_of_scope(self) -> None:
         # SWCFG-D1 option A: home-cwd lanes (ta-*, rules-*) must not get PM notices.
         for cwd in (str(HOME), "C:\\USERS\\GL450\\", "c:/users/gl450", "\\\\?\\C:\\Users\\gl450"):
             self.assertFalse(in_scope(cwd, ROOT), cwd)
 
-    def test_linked_worktree_outside_root_is_out_of_scope(self):
+    def test_linked_worktree_outside_root_is_out_of_scope(self) -> None:
         self.assertFalse(in_scope(str(HOME / "polymarket_app-wt"), ROOT))
         self.assertFalse(in_scope(str(HOME / ".codex/worktrees/abc/polymarket_app"), ROOT))
 
@@ -53,7 +53,7 @@ class InScopeTests(unittest.TestCase):
         self.assertTrue(in_scope("\\\\?\\UNC\\server\\share\\polymarket_app\\backend", unc_root))
         self.assertFalse(in_scope("\\\\?\\UNC\\server\\share\\other", unc_root))
 
-    def test_extended_length_root_operand_is_normalized(self):
+    def test_extended_length_root_operand_is_normalized(self) -> None:
         # Codex P104-CH01: root comes from Path(launcher).resolve(), which keeps a \\?\ prefix.
         ext_root = Path("\\\\?\\C:\\Users\\gl450\\polymarket_app")
         self.assertTrue(in_scope("C:\\Users\\gl450\\polymarket_app\\backend", ext_root))
@@ -67,7 +67,7 @@ class InScopeTests(unittest.TestCase):
         self.assertTrue(in_scope("\\\\server\\share\\polymarket_app\\backend", ext_unc_root))
         self.assertFalse(in_scope("\\\\server\\share\\other", ext_unc_root))
 
-    def test_device_namespace_root_never_matches(self):
+    def test_device_namespace_root_never_matches(self) -> None:
         dev_root = Path("\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Users\\gl450\\polymarket_app")
         self.assertFalse(in_scope("C:\\Users\\gl450\\polymarket_app", dev_root))
         self.assertFalse(in_scope("C:\\Users\\gl450", ROOT))
@@ -108,7 +108,7 @@ class HandleHookScopeTests(unittest.TestCase):
         out = self._run(str(ROOT))
         self.assertIn("hello", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
-    def test_bare_home_session_gets_nothing_and_never_reaches_store_notice(self):
+    def test_bare_home_session_gets_nothing_and_never_reaches_store_notice(self) -> None:
         # handle_hook swallows exceptions, so record calls instead of raising from the mock.
         with mock.patch.object(Store, "notice", return_value=[]) as notice:
             self.assertEqual(self._run(str(HOME)), "")
