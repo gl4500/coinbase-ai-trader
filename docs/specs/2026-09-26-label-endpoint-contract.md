@@ -435,3 +435,46 @@ clean load is not evidence of a correct simulation. In particular:
 - The fold purge remains as it is. Setting it from observed `bars_held` would leak an **outcome**
   into fold construction — the same error class as post-test rows appearing in TRAIN. If it is
   ever changed, the defensible quantity is `max_hold_bars`, known before any outcome exists.
+
+## 10. Opt-in v2: thresholds known at bar start (C1, 2026-11-28)
+
+Sections describing contemporaneous ATR and high-before-low refer to legacy
+`label_endpoint_v1`, which remains the default. A correction never relabels its
+archives or clears its mandatory `label_atr_contemporaneous_causality` blocker.
+
+The explicit `label_version="label_endpoint_causal_v2"` choice in
+`simulate_labels_with_endpoints` and Phase 2 introduces a different research model:
+
+- Enter at the candidate bar's close proxy. For each later bar, set the stop from
+  entry and the trail from the prior peak and **previous completed bar's ATR**
+  (falling back to the configured floor for nonfinite ATR). Neither current close
+  nor current high may change those pre-bar thresholds.
+- The higher active stop/trail level is encountered first on a downward crossing;
+  a tie is called stop. If the bar opens at/below that level, use its open as the
+  gap-through price proxy. Otherwise a low touching the level uses the level proxy.
+  Both remain unverified execution assumptions, not observed fills.
+- Only after a bar survives those tests does its high update the next bar's peak.
+  Thus no current high-before-low ordering is assumed. A horizon exit uses its
+  final close. Full-horizon availability and configured-horizon fold purge remain
+  unchanged. No future observed holding time defines a training boundary.
+- Preserve the existing conservative endpoint clock: exits are observable at the
+  exit bar's close, including gap proxies. Triggered exits have
+  `intrabar_timing_known=false`; `assumed_gap_open` names the price proxy, not a
+  claim of an executable order or earlier portfolio accounting time.
+
+V2 requires finite positive, coherent OHLC and non-overlapping source bars. Its
+identity domain is `endpoint_data_id_v2`, including consumed opens and the numeric
+`model_version=2` recipe in the declared exit config. Legacy calls without opens
+keep v1 identity encoding unchanged. One publication carries one label version;
+the adapter recomputes identity from the corresponding version's consumed arrays.
+
+Every v2 record must retain `execution_fill_unverified`. Removing a version's
+mandatory blocker is invalid. This correction addresses threshold information
+timing only; it establishes no liquidity, spread, cost adequacy, future finality,
+profitable policy or deployment readiness. The existing fee parameter/cost version
+is unchanged for comparability, not certified as an account's executable fee model.
+
+Build into a fresh explicit output root, for example by selecting
+`--label-version label_endpoint_causal_v2 --output-dir <new-run-root>`.
+Existing parquet, sidecar, temporary sidecar and endpoint targets are refused;
+original datasets remain untouched. No historical regeneration is part of this patch.
