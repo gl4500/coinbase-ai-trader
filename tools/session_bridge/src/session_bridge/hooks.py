@@ -31,24 +31,25 @@ def _norm(path) -> str:
     return os.path.normcase(os.path.normpath(str(path))).rstrip("\\/")
 
 
-def in_scope(cwd: str, root: Path, home: Path) -> bool:
-    """Polymarket peer mail belongs to sessions in the repo tree or the bare home directory."""
+def in_scope(cwd: str, root: Path) -> bool:
+    """Polymarket peer mail belongs only to sessions in the repo tree (worktrees under it included).
+
+    The bare home directory is NOT admitted (SWCFG-D1 option A): other lanes run from home.
+    """
     cwd = _plain(cwd) if cwd else cwd
     if not cwd or not os.path.isabs(cwd):
         return False
     here = _norm(cwd)
     # root comes from Path(launcher).resolve(), which keeps a \\?\ prefix; a device-form
-    # root or home is not comparable and simply never matches.
-    root_plain, home_plain = _plain(root), _plain(home)
-    if home_plain is not None and here == _norm(home_plain):
-        return True
+    # root is not comparable and simply never matches.
+    root_plain = _plain(root)
     if root_plain is None:
         return False
     base = _norm(root_plain)
     return here == base or here.startswith(base + os.sep)
 
 
-def handle_hook(database, role, launcher, root=None, home=None):
+def handle_hook(database, role, launcher, root=None):
     try:
         event = json.load(sys.stdin)
         name = event.get("hook_event_name", "")
@@ -59,7 +60,7 @@ def handle_hook(database, role, launcher, root=None, home=None):
             return
         # The hook is installed at user level, so it fires in every project's sessions.
         root = Path(root) if root else Path(launcher).resolve().parents[2]
-        if not in_scope(event.get("cwd", ""), root, Path(home) if home else Path.home()):
+        if not in_scope(event.get("cwd", ""), root):
             return
         messages = Store(database, role).notice(session_id, event.get("cwd", ""))
         if not messages:

@@ -119,12 +119,12 @@ def _ensure_state(path: Path, mailbox_path: Path, include_existing: bool) -> Non
 
 
 def resolve_codex_thread(
-    mailbox_path: Path, root: Path, home: Path, now: float, max_age: float = CODEX_THREAD_MAX_AGE
+    mailbox_path: Path, root: Path, now: float, max_age: float = CODEX_THREAD_MAX_AGE
 ) -> dict | None:
-    """Newest Codex session registered from this repo within max_age, else from the home dir.
+    """Newest Codex session registered from this repo tree within max_age, else None.
 
-    A repo-tree session always wins; the operator runs the polymarket Codex from the bare
-    home dir, so that is the fallback. Other project directories never qualify.
+    Bare-home and other-project rows stay in `sessions` as history but never qualify
+    (SWCFG-D1 option A). `--codex-thread` remains the operator's explicit override.
     """
     with _readonly_connection(mailbox_path) as db:
         rows = db.execute(
@@ -136,10 +136,9 @@ def resolve_codex_thread(
         {"session_id": session_id, "cwd": cwd, "last_seen": last_seen}
         for session_id, cwd, last_seen in rows
     ]
-    for scope_home in (root, home):  # in_scope(cwd, root, root) = repo tree only
-        for session in sessions:
-            if in_scope(session["cwd"], root, scope_home):
-                return session
+    for session in sessions:
+        if in_scope(session["cwd"], root):
+            return session
     return None
 
 
@@ -156,14 +155,12 @@ class TaskCoordinator:
         on_event: Callable[[dict], None] | None = None,
         include_existing: bool = False,
         root: Path = ROOT,
-        home: Path | None = None,
         clock: Callable[[], float] = time.time,
     ):
         self.mailbox_path = Path(mailbox_path)
         self.state_path = Path(state_path)
         self.codex_thread = codex_thread
         self.root = Path(root)
-        self.home = Path(home) if home else Path.home()
         self.clock = clock
         self.queue = queue or self._queue_codex
         self.on_event = on_event or self._print_event
@@ -172,7 +169,7 @@ class TaskCoordinator:
     def _codex_target(self) -> str | None:
         if self.codex_thread:
             return self.codex_thread
-        found = resolve_codex_thread(self.mailbox_path, self.root, self.home, self.clock())
+        found = resolve_codex_thread(self.mailbox_path, self.root, self.clock())
         return found["session_id"] if found else None
 
     @staticmethod

@@ -215,13 +215,13 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
         self.register("codex", "new", str(self.REPO / "backend"), now - 60)
         self.register("codex", "other-repo", str(self.HOME / "trading_app"), now - 1)
         self.register("claude", "claude-1", str(self.REPO), now)
-        found = resolve_codex_thread(self.mailbox, self.REPO, self.HOME, now)
+        found = resolve_codex_thread(self.mailbox, self.REPO, now)
         self.assertEqual(found["session_id"], "new")
 
     def test_ignores_codex_sessions_older_than_24h(self):
         now = 1_000_000.0
         self.register("codex", "stale", str(self.REPO), now - 24 * 3600 - 1)
-        self.assertIsNone(resolve_codex_thread(self.mailbox, self.REPO, self.HOME, now))
+        self.assertIsNone(resolve_codex_thread(self.mailbox, self.REPO, now))
 
     def test_dispatch_uses_discovered_thread_without_flag(self):
         now = time.time()
@@ -232,7 +232,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append(thread) or (0, "queued"),
             on_event=lambda e: None,
             include_existing=True,
@@ -249,7 +248,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.state,
             codex_thread="pinned",
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append(thread) or (0, "queued"),
             on_event=lambda e: None,
             include_existing=True,
@@ -264,7 +262,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda *a: self.fail("must not queue"),
             on_event=events.append,
             include_existing=True,
@@ -280,7 +277,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append((thread, prompt)) or (0, "queued"),
             on_event=lambda e: None,
             include_existing=True,
@@ -302,7 +298,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append(thread) or (0, "queued"),
             on_event=lambda e: None,
             include_existing=True,
@@ -317,15 +312,47 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
         now = 1_000_000.0
         self.register("codex", "repo-thread", str(self.REPO), now - 60)
         self.register("codex", "home-thread", str(self.HOME), now - 1)
-        found = resolve_codex_thread(self.mailbox, self.REPO, self.HOME, now)
+        found = resolve_codex_thread(self.mailbox, self.REPO, now)
         self.assertEqual(found["session_id"], "repo-thread")
 
-    def test_home_session_is_used_when_no_repo_session(self):
+    def test_home_only_sessions_are_never_a_target(self):
+        # SWCFG-D1 option A: recent or old bare-home rows are history, not targets (no purge).
         now = 1_000_000.0
-        self.register("codex", "home-thread", str(self.HOME), now - 60)
+        self.register("codex", "home-recent", str(self.HOME), now - 60)
+        self.register("codex", "home-old", str(self.HOME), now - 23 * 3600)
         self.register("codex", "other-repo", str(self.HOME / "trading_app"), now - 1)
-        found = resolve_codex_thread(self.mailbox, self.REPO, self.HOME, now)
-        self.assertEqual(found["session_id"], "home-thread")
+        self.assertIsNone(resolve_codex_thread(self.mailbox, self.REPO, now))
+
+    def test_home_only_sessions_leave_mail_pending(self):
+        self.register("codex", "home-thread", str(self.HOME), time.time() - 5)
+        self.claude.send("codex", "please review", "home-only-1")
+        events = []
+        coordinator = TaskCoordinator(
+            self.mailbox,
+            self.state,
+            root=self.REPO,
+            queue=lambda *a: self.fail("must not queue"),
+            on_event=events.append,
+            include_existing=True,
+        )
+        coordinator.process_once()
+        self.assertEqual(events[0]["state"], "pending_target")
+
+    def test_explicit_thread_is_used_when_only_home_sessions_exist(self):
+        self.register("codex", "home-thread", str(self.HOME), time.time())
+        self.claude.send("codex", "please review", "home-only-2")
+        queued = []
+        coordinator = TaskCoordinator(
+            self.mailbox,
+            self.state,
+            codex_thread="pinned",
+            root=self.REPO,
+            queue=lambda thread, prompt: queued.append(thread) or (0, "queued"),
+            on_event=lambda e: None,
+            include_existing=True,
+        )
+        coordinator.process_once()
+        self.assertEqual(queued, ["pinned"])
 
     def dispatch_state(self, message_id):
         db = sqlite3.connect(self.state)
@@ -342,7 +369,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda *a: (0, "queued"),
             on_event=lambda e: None,
             include_existing=True,
@@ -363,7 +389,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append(thread) or (0, "q"),
             on_event=lambda e: None,
         )
@@ -393,7 +418,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=failing,
             on_event=lambda e: None,
             include_existing=True,
@@ -413,7 +437,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: (0, "queued"),
             on_event=events.append,
             include_existing=True,
@@ -428,7 +451,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda *a: self.fail("must not queue"),
             on_event=lambda e: None,
             include_existing=True,
@@ -445,7 +467,6 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
             self.mailbox,
             self.state,
             root=self.REPO,
-            home=self.HOME,
             queue=lambda thread, prompt: queued.append(thread) or (0, "queued"),
             on_event=lambda e: None,
         )
@@ -476,7 +497,7 @@ class CodexThreadDiscoveryTests(unittest.TestCase):
 
     def test_status_reports_missing_codex_session(self):
         coordinator = TaskCoordinator(
-            self.mailbox, self.state, root=self.REPO, home=self.HOME, on_event=lambda e: None
+            self.mailbox, self.state, root=self.REPO, on_event=lambda e: None
         )
         status = coordinator.status()
         self.assertIsNone(status["codex_thread"])
