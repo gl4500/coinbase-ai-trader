@@ -7,6 +7,16 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-01 - CI: pin every workflow action to a full commit SHA (SWCFG-D7)
+
+- `ci.yml`, `codeql.yml` and the `setup-backend` composite action now reference each remote action by
+  the full commit SHA its major tag pointed to on 2026-12-01, with the exact release in a comment
+  (31 refs; `snyk.yml` was already pinned). No version changes: each SHA is the commit the existing
+  `@vN` tag resolved to, verified with `gh api`.
+- `tools/ci/test_workflows.py` now checks every remote `uses:` in every workflow and local composite
+  action, not only `snyk.yml`. Local `./` actions are excluded (they are this repo's own code).
+- Dependabot or a manual bump must now update SHAs; a moved major tag no longer changes CI silently.
+
 ### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
 
 - Recommend keeping the frozen-policy evidence contract: it addresses funded-policy

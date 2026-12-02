@@ -133,5 +133,45 @@ class SnykWorkflowTests(unittest.TestCase):
             self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", ref)
 
 
+ACTIONS = WORKFLOWS.parent / "actions"
+_FULL_SHA = r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$"
+
+
+def _step_uses(steps: list) -> list[str]:
+    """Each step's ``uses:`` ref, in order; steps without one are skipped."""
+    return [step["uses"] for step in steps if "uses" in step]
+
+
+def _all_uses() -> list[tuple[str, str]]:
+    """(file, ref) for every remote ``uses:`` in every workflow and local composite action.
+
+    Local refs (``./...``) are this repo's own code at the checked-out commit, so they are excluded.
+    """
+    found = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in _load(path.name)["jobs"].values():
+            found += [(path.name, ref) for ref in _step_uses(job.get("steps", []))]
+            if "uses" in job:
+                found.append((path.name, job["uses"]))
+    for path in sorted(ACTIONS.glob("*/action.yml")):
+        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_WorkflowLoader)
+        found += [
+            (str(path.relative_to(ACTIONS)), ref)
+            for ref in _step_uses(doc["runs"].get("steps", []))
+        ]
+    return [(name, ref) for name, ref in found if not ref.startswith("./")]
+
+
+class AllActionsPinnedTests(unittest.TestCase):
+    """SWCFG-D7: every remote action in every workflow is pinned to a full commit SHA."""
+
+    def test_remote_actions_are_found(self) -> None:
+        self.assertGreater(len(_all_uses()), 10)
+
+    def test_every_remote_action_is_pinned_to_a_full_commit_sha(self) -> None:
+        for name, ref in _all_uses():
+            self.assertRegex(ref, _FULL_SHA, f"{name}: {ref}")
+
+
 if __name__ == "__main__":
     unittest.main()
