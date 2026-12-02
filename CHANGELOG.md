@@ -13,8 +13,10 @@ Format: reverse-chronological by session date.
   the full commit SHA its major tag pointed to on 2026-12-01, with the exact release in a comment
   (31 refs; `snyk.yml` was already pinned). No version changes: each SHA is the commit the existing
   `@vN` tag resolved to, verified with `gh api`.
-- `tools/ci/test_workflows.py` now checks every remote `uses:` in every workflow and local composite
-  action, not only `snyk.yml`. Local `./` actions are excluded (they are this repo's own code).
+- `tools/ci/test_workflows.py` now checks every remote `uses:` in every workflow (`.yml` and `.yaml`) and every
+  local composite action (`action.yml`/`action.yaml`, any depth under `.github/actions`), with fixtures proving
+  each location is found and an unpinned ref rejected (Codex PR134 R1). Previously it checked only
+  `snyk.yml`. Local `./` actions are excluded (they are this repo's own code).
 - Dependabot or a manual bump must now update SHAs; a moved major tag no longer changes CI silently.
 
 ### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
