@@ -11,7 +11,8 @@ Format: reverse-chronological by session date.
 
 - `AGENTS.md` (Local pre-commit hooks) now says how to run ruff, ruff-format and bandit at their pinned
   revs through `.hook-venv` with `PRE_COMMIT_HOME`, which interpreter runs the backend tests and the
-  session bridge, and records a known divergence: the hook tooling runs Python 3.14.3 while CI runs 3.11.
+  session bridge, and records two observations: the bandit hook is built from the 1.8.3 source commit but
+  reports version `2026.11.16.dev1`, and the hook tooling runs Python 3.14.3 while CI runs 3.11.
   Rebuilding it is left to operator authorization. Docs only.
 
 ### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
