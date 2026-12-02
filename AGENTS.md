@@ -191,6 +191,16 @@ The `.secrets.baseline` covers tracked files only and is generated OFFLINE: `git
 
 `git commit --no-verify` still needs explicit operator authorization.
 
+**Run the pinned tools, not PATH (SWCFG-D12).** PATH `ruff`, `bandit` and `python` differ from the pins
+(observed 2026-11-20: ruff 0.15.9, bandit 1.9.4, Python 3.14), so a clean PATH run proves nothing.
+- Lint, format or SAST by hand through the framework, which installs the pinned revs:
+  `PRE_COMMIT_HOME=<main checkout>/.hook-cache <main checkout>/.hook-venv/Scripts/pre-commit.exe run ruff|ruff-format|bandit --files <paths>`.
+- Backend tests use the main checkout's `.venv` (Python 3.11, matching CI); the session bridge uses
+  `.coordination-runtime` (`tools/session_bridge/CLAUDE.md`).
+- Known divergence (observed 2026-12-01): `.hook-venv` and all four `.hook-cache` environments run Python 3.14.3, while CI runs 3.11. The ruff
+  and bandit versions are exact pins either way. Rebuilding `.hook-venv` on 3.11 is a tool install and needs
+  operator authorization; until then, CI is the authority for any interpreter-dependent result.
+
 ---
 
 ## Test Conventions

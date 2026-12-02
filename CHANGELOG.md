@@ -7,6 +7,13 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-01 - Docs: run the pinned tools, not PATH (SWCFG-D12)
+
+- `AGENTS.md` (Local pre-commit hooks) now says how to run ruff, ruff-format and bandit at their pinned
+  revs through `.hook-venv` with `PRE_COMMIT_HOME`, which interpreter runs the backend tests and the
+  session bridge, and records a known divergence: the hook tooling runs Python 3.14.3 while CI runs 3.11.
+  Rebuilding it is left to operator authorization. Docs only.
+
 ### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
 
 - Recommend keeping the frozen-policy evidence contract: it addresses funded-policy
