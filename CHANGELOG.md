@@ -7,6 +7,19 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
+
+- `hooks.in_scope(cwd, root)` no longer admits the bare home directory, so home-cwd lanes
+  (ta-*, rules-*) stop receiving PM mailbox notices and are not registered in `sessions`.
+  `task_coordinator.resolve_codex_thread` drops its home fallback; old home rows are kept as
+  history and never targeted. `--codex-thread` stays the explicit operator override.
+- Tests: bare-home (plain, case, `/`, `\\?\` forms) out of scope; linked worktree outside root
+  out of scope; out-of-scope cwd never calls `Store.notice`; home-only rows (recent and old)
+  give no target and leave mail `pending_target`; explicit thread honoured with home-only rows.
+- Not lane isolation: global hooks still launch the bridge everywhere and MCP access is
+  unchanged. Takes effect for hooks on their next run after main updates; the running
+  coordinator keeps the old fallback until an operator-authorised restart.
+
 ### 2026-12-01 - CI: pin every workflow action to a full commit SHA (SWCFG-D7)
 
 - `ci.yml`, `codeql.yml` and the `setup-backend` composite action now reference each remote action by
