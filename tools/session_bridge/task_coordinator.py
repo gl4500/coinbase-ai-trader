@@ -119,12 +119,12 @@ def _ensure_state(path: Path, mailbox_path: Path, include_existing: bool) -> Non
 
 
 def resolve_codex_thread(
-    mailbox_path: Path, root: Path, home: Path, now: float, max_age: float = CODEX_THREAD_MAX_AGE
+    mailbox_path: Path, root: Path, now: float, max_age: float = CODEX_THREAD_MAX_AGE
 ) -> dict | None:
-    """Newest Codex session registered from this repo within max_age, else from the home dir.
+    """Newest Codex session registered from this repo tree within max_age, else None.
 
-    A repo-tree session always wins; the operator runs the polymarket Codex from the bare
-    home dir, so that is the fallback. Other project directories never qualify.
+    Bare-home and other-project rows stay in `sessions` as history but never qualify
+    (SWCFG-D1 option A). `--codex-thread` remains the operator's explicit override.
     """
     with _readonly_connection(mailbox_path) as db:
         rows = db.execute(
@@ -136,10 +136,9 @@ def resolve_codex_thread(
         {"session_id": session_id, "cwd": cwd, "last_seen": last_seen}
         for session_id, cwd, last_seen in rows
     ]
-    for scope_home in (root, home):  # in_scope(cwd, root, root) = repo tree only
-        for session in sessions:
-            if in_scope(session["cwd"], root, scope_home):
-                return session
+    for session in sessions:
+        if in_scope(session["cwd"], root):
+            return session
     return None
 
 
@@ -156,14 +155,12 @@ class TaskCoordinator:
         on_event: Callable[[dict], None] | None = None,
         include_existing: bool = False,
         root: Path = ROOT,
-        home: Path | None = None,
         clock: Callable[[], float] = time.time,
-    ):
+    ) -> None:
         self.mailbox_path = Path(mailbox_path)
         self.state_path = Path(state_path)
         self.codex_thread = codex_thread
         self.root = Path(root)
-        self.home = Path(home) if home else Path.home()
         self.clock = clock
         self.queue = queue or self._queue_codex
         self.on_event = on_event or self._print_event
@@ -172,7 +169,7 @@ class TaskCoordinator:
     def _codex_target(self) -> str | None:
         if self.codex_thread:
             return self.codex_thread
-        found = resolve_codex_thread(self.mailbox_path, self.root, self.home, self.clock())
+        found = resolve_codex_thread(self.mailbox_path, self.root, self.clock())
         return found["session_id"] if found else None
 
     @staticmethod
@@ -277,7 +274,11 @@ class TaskCoordinator:
             code, detail = self.queue(target, prompt)
         except Exception as exc:
             # The CLI may have accepted the message before failing; never retry blindly.
-            return 1, f"thread {target}: queue raised {type(exc).__name__}: {exc}", "delivery_uncertain"
+            return (
+                1,
+                f"thread {target}: queue raised {type(exc).__name__}: {exc}",
+                "delivery_uncertain",
+            )
         return code, f"thread {target}: {detail}", "queued" if code == 0 else "delivery_uncertain"
 
     def recover_in_flight(self) -> int:
@@ -326,8 +327,13 @@ class TaskCoordinator:
                 continue
             code, detail, state = self._queue_to(target, message_id, sender)
             self._finish_dispatch(message_id, state, detail)
-            event = {"message_id": message_id, "sender": sender, "recipient": recipient,
-                     "state": state, "detail": detail}
+            event = {
+                "message_id": message_id,
+                "sender": sender,
+                "recipient": recipient,
+                "state": state,
+                "detail": detail,
+            }
             self.on_event(event)
             events.append(event)
         return events
@@ -352,12 +358,12 @@ class TaskCoordinator:
                 continue
 
             if target:
-                code, detail, state = self._queue_to(target, message_id, row["sender"])
+                _code, detail, state = self._queue_to(target, message_id, row["sender"])
             elif row["recipient"] == "claude":
                 # The existing Claude hook surfaces the mailbox on its next turn. Do not
                 # invoke `claude --resume`: if that session is already live, the CLI can
                 # create a parallel copy, which this coordinator must not do.
-                code, detail, state = (
+                _code, detail, state = (
                     0,
                     "available in mailbox; existing Claude hook will surface it on next turn",
                     "mailbox_notice",
@@ -365,7 +371,7 @@ class TaskCoordinator:
             else:
                 # No delivery was attempted, so this is retried when a Codex session registers
                 # (MCP can start the coordinator before the Codex hook has run).
-                code, detail, state = (
+                _code, detail, state = (
                     0,
                     "no recent Codex session registered; will queue when one registers",
                     "pending_target",
@@ -407,7 +413,9 @@ class TaskCoordinator:
             "state_db": str(self.state_path),
             "codex_thread_configured": bool(self.codex_thread),
             "codex_thread": target,
-            "codex_thread_hint": None if target else (
+            "codex_thread_hint": None
+            if target
+            else (
                 "no Codex session registered in the last 24h - start Codex in polymarket_app and "
                 "trust the session-link hook (/hooks or ~/.codex/config.toml [hooks.state])"
             ),
@@ -438,7 +446,11 @@ def run(
             try:
                 coordinator.process_once()
             except Exception as exc:
-                print(f"coordinator cycle failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                print(
+                    f"coordinator cycle failed: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             time.sleep(poll_seconds)
     finally:
         lock.close()

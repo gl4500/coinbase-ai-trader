@@ -10,8 +10,12 @@ code, exchange credentials, and the trading database are not imported.
 Both CLIs get a mailbox notice on their next successful tool call, submitted prompt or
 SessionStart. The hook is installed at USER level (`~/.claude/settings.json`,
 `~/.codex/hooks.json`), so the launch directory does not matter; the hook itself acts only
-when the session's cwd is this repo (worktrees included) or the bare home directory, so
-other projects' sessions get nothing. Each hook call also registers the session in the
+when the session's cwd is inside this repo tree (worktrees under `.claude/worktrees` and
+`.codex/worktrees` included). The bare home directory is NOT admitted (SWCFG-D1 option A,
+2026-11-29): other lanes run from home, so a PM agent launched from home gets no automatic
+notice but can still read its inbox through MCP or the CLI. Other projects' sessions get nothing.
+This repairs automatic notification only, not lane isolation: the global hooks still launch the
+bridge in every project, and any client with the MCP server configured can read and ack. Each hook call also registers the session in the
 mailbox `sessions` table, which is how the coordinator finds the Codex thread. Notices are
 repeated after five minutes until explicitly acknowledged. Hooks do not wake an idle CLI or execute
 the peer's requested tasks. The other conversation must be active to respond.
@@ -126,9 +130,10 @@ file therefore keeps it stopped; delete the file to re-enable auto-start. Server
 against a non-default `--db` (the test suite) never spawn one.
 
 **Thread discovery.** Without `--codex-thread`, each Codex message is queued into the most
-recently active Codex session registered from this repo within the last 24 h, or, if there
-is none, from the bare home directory (where the operator runs the polymarket Codex). Other
-project directories never qualify. A coordinator that starts and finds deliveries left
+recently active Codex session registered from this repo tree within the last 24 h. Bare-home
+and other-project rows stay in `sessions` as history (no purge) but never qualify; an explicit
+`--codex-thread` is the operator's override and is used even when only home rows exist. A
+running coordinator imports `in_scope` once, so it keeps its old policy until it is restarted. A coordinator that starts and finds deliveries left
 `dispatching` by a dead predecessor marks them `delivery_uncertain`; a queue call that raises
 is recorded the same way. With none, the
 dispatch is recorded `pending_target` (no delivery attempted) and is queued, once, on the
