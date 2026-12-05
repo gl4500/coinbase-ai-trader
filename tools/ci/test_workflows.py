@@ -5,7 +5,9 @@ which exhausted the quota. Snyk now lives in its own workflow (weekly, manual, a
 that change dependency files), and the per-push pipeline no longer runs or waits for it.
 """
 
+import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Dict
@@ -131,6 +133,84 @@ class SnykWorkflowTests(unittest.TestCase):
         self.assertTrue(uses)
         for ref in uses:
             self.assertRegex(ref, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$", ref)
+
+
+_FULL_SHA = r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$"
+
+
+def _step_uses(steps: list) -> list[str]:
+    """Each step's ``uses:`` ref, in order; steps without one are skipped."""
+    return [step["uses"] for step in steps if "uses" in step]
+
+
+def _all_uses(github: Path) -> list[tuple[str, str]]:
+    """(file, ref) for every remote ``uses:`` under a ``.github`` directory.
+
+    Local refs (``./...``) are this repo's own code at the checked-out commit, so they are excluded.
+    """
+    found = []
+    workflows, actions = github / "workflows", github / "actions"
+    for path in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")]):
+        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_WorkflowLoader)
+        for job in doc["jobs"].values():
+            name = str(path.relative_to(github))
+            found += [(name, ref) for ref in _step_uses(job.get("steps", []))]
+            if "uses" in job:
+                found.append((name, job["uses"]))
+    for path in sorted([*actions.rglob("action.yml"), *actions.rglob("action.yaml")]):
+        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_WorkflowLoader)
+        found += [
+            (str(path.relative_to(github)), ref) for ref in _step_uses(doc["runs"].get("steps", []))
+        ]
+    return [(name, ref) for name, ref in found if not ref.startswith("./")]
+
+
+class AllActionsPinnedTests(unittest.TestCase):
+    """SWCFG-D7: every remote action in every workflow is pinned to a full commit SHA."""
+
+    def test_remote_actions_are_found(self) -> None:
+        self.assertGreater(len(_all_uses(WORKFLOWS.parent)), 10)
+
+    def test_every_remote_action_is_pinned_to_a_full_commit_sha(self) -> None:
+        for name, ref in _all_uses(WORKFLOWS.parent):
+            self.assertRegex(ref, _FULL_SHA, f"{name}: {ref}")
+
+    def test_unpinned_refs_in_every_supported_location_are_found_and_rejected(self) -> None:
+        # Codex PR134 R1: .yaml workflows, action.yaml metadata and nested composite actions.
+        bad = "actions/checkout@main"
+        workflow = f"jobs:\n  j:\n    runs-on: x\n    steps:\n      - uses: {bad}\n"
+        reusable = "jobs:\n  r:\n    uses: octo/repo/.github/workflows/w.yml@main\n"
+        action = f"runs:\n  using: composite\n  steps:\n    - uses: {bad}\n"
+        files = {
+            "workflows/a.yml": workflow,
+            "workflows/b.yaml": workflow,
+            "workflows/c.yml": reusable,
+            "actions/one/action.yml": action,
+            "actions/two/action.yaml": action,
+            "actions/group/nested/action.yml": action,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, text in files.items():
+                path = Path(tmp) / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            found = _all_uses(Path(tmp))
+        self.assertEqual(
+            sorted(name for name, _ in found),
+            sorted(rel.replace("/", os.sep) for rel in files),
+        )
+        for name, ref in found:
+            self.assertNotRegex(ref, _FULL_SHA, name)
+
+    def test_local_refs_are_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "workflows" / "a.yml"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "jobs:\n  j:\n    runs-on: x\n    steps:\n      - uses: ./.github/actions/x\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(_all_uses(Path(tmp)), [])
 
 
 if __name__ == "__main__":
