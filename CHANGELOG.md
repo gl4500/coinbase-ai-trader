@@ -7,6 +7,20 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-05 - Binance.US book-cost sample collector: cost, book and identity checks (Round 9 item 2)
+
+- New package `backend/tools/book_sample/` (imports nothing from the app; no network in tests),
+  built test-first against PROTOCOL_DRAFT_v5 (SHA-256 `c9854365…`, Codex design APPROVE).
+- `cost.py`: effective LOT_SIZE/MARKET_LOT_SIZE filters (a zero maxQty/stepSize disables a limit
+  only when substantiated for that filter and field, else `FILTER_UNRESOLVED`), budget walk with `DEPTH_EXHAUSTED` censoring (B1), round-down,
+  `QTY_ZERO` (B2), quantity filters, both-leg re-walk, two-leg notional proxy, Decimal cost split.
+- `book.py` (§5): depth/time parsing (typed JSON, finite Decimals > 0, non-bool ids) and the
+  single-book checks (empty side, duplicates, ordering, crossed, tick multiple, update id).
+- `identity.py` (§2): exchangeInfo pair-day checks (status, assets, tick, lot filters, typed
+  notional filters; per-filter, per-field zero semantics from the seal).
+- Tests: `backend/tests/test_book_sample_{cost,book,identity}.py` (R1, B1, B2 fixtures included).
+- Authorises no market-data request; collection still needs the seal and operator authorisation.
+
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 
 - `hooks.in_scope(cwd, root)` no longer admits the bare home directory, so home-cwd lanes
