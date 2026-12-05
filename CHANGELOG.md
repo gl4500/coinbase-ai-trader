@@ -18,7 +18,13 @@ Format: reverse-chronological by session date.
   single-book checks (empty side, duplicates, ordering, crossed, tick multiple, update id).
 - `identity.py` (§2): exchangeInfo pair-day checks (status, assets, tick, lot filters, typed
   notional filters; per-filter, per-field zero semantics from the seal).
-- Tests: `backend/tests/test_book_sample_{cost,book,identity}.py` (R1, B1, B2 fixtures included).
+- `admission.py` (§3, §3a-§3c): relative start rule, 1,344-slot list, countersigned start-record
+  verification, once-only first activation (`activation.json` exclusive create, fsynced before any
+  request), per-slot admission (EARLY/LATE/end/duplicate/abort/cooldown/ABORTED_BINDING), voids keyed
+  to the start-record SHA and same-seal replacement. `state.py` (atomic `state.json`, corrupt =
+  abort, never reinitialised) and `durable.py` (exclusive create, atomic replace).
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission}.py` (R1, B1, B2 fixtures and
+  the Codex v3/v5 admission list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
