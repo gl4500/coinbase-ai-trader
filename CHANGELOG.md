@@ -23,8 +23,17 @@ Format: reverse-chronological by session date.
   request), per-slot admission (EARLY/LATE/end/duplicate/abort/cooldown/ABORTED_BINDING), voids keyed
   to the start-record SHA and same-seal replacement. `state.py` (atomic `state.json`, corrupt =
   abort, never reinitialised) and `durable.py` (exclusive create, atomic replace).
-- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission}.py` (R1, B1, B2 fixtures and
-  the Codex v3/v5 admission list included).
+- `runner.py` (§3e, §4, §5): one firing under an OS file lock: corrupt state = `ABORTED_STATE`;
+  per-request claims (exclusive, fsynced before the send, never re-sent); every response persisted
+  before the next request; first 418/429 stops the slot (`NOT_REQUESTED` with reason); 418 =
+  `ABORTED_BAN`; 429 = `Retry-After` cooldown (delta-seconds or HTTP-date; unusable =
+  `ABORTED_RATE_UNSPECIFIED`; third in a UTC day = `ABORTED_RATE`); daily identity in the day's first
+  admitted firing; slot and identity gzip JSONL files published without replace (collision =
+  `ABORTED_EVIDENCE`); crash recovery rebuilds a slot from claims and responses
+  (`INTERRUPTED_UNKNOWN`, `NOT_REQUESTED(INTERRUPTED)`, `FILE_PARTIAL`) through the same code path as a
+  normal finish; run log. `HttpTransport` (api.binance.us only, redirects not followed) is never used in tests.
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner}.py` (R1, B1, B2 fixtures,
+  the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
