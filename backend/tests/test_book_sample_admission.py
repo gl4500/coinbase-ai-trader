@@ -291,3 +291,21 @@ def test_exclusive_write_never_replaces(tmp_path):
     with pytest.raises(FileExistsError):
         exclusive_write(path, b"2")
     assert path.read_bytes() == b"1"
+
+
+def test_activation_records_the_void_inventory(env):
+    s0 = env["slots"][0]
+    _admit(env, s0, s0 + 61 * S)
+    void = env["run"] / "void" / f"{env['sha']}.json"
+    auth_b = s0 + timedelta(minutes=2)
+    rec_b, _ = _write_record(env["tmp"], "B", auth_b)
+    b0 = generate_slots(start_from_authorization(auth_b))[0]
+    assert _admit(env, b0, b0, rec=rec_b).kind == ADMIT_FIRST
+    act = json.loads((env["run"] / "activation.json").read_text())
+    assert act["voids"] == {void.name: hashlib.sha256(void.read_bytes()).hexdigest()}
+
+
+def test_activation_without_voids_records_an_empty_inventory(env):
+    s0 = env["slots"][0]
+    _admit(env, s0, s0)
+    assert json.loads((env["run"] / "activation.json").read_text())["voids"] == {}

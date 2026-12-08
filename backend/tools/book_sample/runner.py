@@ -12,6 +12,9 @@ Run-directory layout:
     responses/<slot>/<request>.json   the full request record, exclusive, fsynced after the send
     slots/slot_<slot>.jsonl.gz        published without replace (§4)
     identity/identity_<day>.jsonl.gz  published without replace (§4)
+    ledger/, manifests/               day close and the run manifest (see ``ledger``)
+
+Once ``manifests/MANIFEST_RUN.json`` exists the run is sealed: a firing writes nothing.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from pathlib import Path
 from typing import Iterator, Optional, Protocol
 from urllib.parse import quote, urlsplit
 
-from tools.book_sample import admission, durable
+from tools.book_sample import admission, durable, ledger
 from tools.book_sample.book import STRUCTURALLY_VALID, Book, classify_book, parse_depth
 from tools.book_sample.identity import ZeroSemantics, check_identity
 from tools.book_sample.state import State, StateCorrupt, load_state, save_state
@@ -65,6 +68,7 @@ INTERRUPTED = "INTERRUPTED"
 FILE_COMPLETE = "FILE_COMPLETE"
 FILE_PARTIAL = "FILE_PARTIAL"
 LOCKED = "LOCKED"
+SEALED = "SEALED"
 ABORTED_STATE = "ABORTED_STATE"
 ABORTED_EVIDENCE = "ABORTED_EVIDENCE"
 ABORTED_BAN = "ABORTED_BAN"
@@ -143,6 +147,8 @@ def run_lock(run_dir: Path) -> Iterator[bool]:
 
 def run_firing(cfg: RunConfig, scheduled: datetime, transport: Transport, clock: Clock) -> Outcome:
     """Run one scheduled firing under the run lock. Never re-sends a claimed request."""
+    if _sealed(cfg.run_dir):
+        return Outcome(SEALED)
     with run_lock(cfg.run_dir) as held:
         if not held:
             _log(cfg.run_dir, clock, LOCKED, scheduled_utc=scheduled.isoformat())
@@ -161,6 +167,7 @@ def _locked_firing(
         _log(run_dir, clock, ABORTED_STATE, detail=str(exc))
         return Outcome(ABORTED_STATE)
     state = _recover(cfg, state, clock)
+    state, _ = _close(cfg, state, clock)
     decision = admission.admit(
         run_dir, cfg.record_path, cfg.seal_sha, scheduled, clock.wall(), state
     )
@@ -175,6 +182,61 @@ def _locked_firing(
         save_state(run_dir / "state.json", replace(state, abort=admission.ABORTED_BINDING))
     _log(run_dir, clock, decision.kind, slot=decision.slot, status=status)
     return Outcome(decision.kind, decision.slot, status)
+
+
+def close_days(cfg: RunConfig, clock: Clock) -> list[str]:
+    """Under the run lock: recover crashed slots, then close every ended UTC day (§4).
+
+    Returns the days closed by this call. Raises StateCorrupt on a corrupt state.
+    """
+    if _sealed(cfg.run_dir):
+        return []
+    with run_lock(cfg.run_dir) as held:
+        if not held or _sealed(cfg.run_dir):
+            return []
+        state = _recover(cfg, load_state(cfg.run_dir / "state.json"), clock)
+        return _close(cfg, state, clock)[1]
+
+
+def seal(cfg: RunConfig, clock: Clock, code_sha: str, config_sha: str) -> Path:
+    """After the fixed end: recover, close every day, then publish the run manifest (§4).
+
+    Raises RunNotEnded before the end, while the lock is held, or when a day cannot close;
+    StateCorrupt on a corrupt state.
+    """
+    with run_lock(cfg.run_dir) as held:
+        if not held:
+            raise ledger.RunNotEnded("run lock held")
+        state = _recover(cfg, load_state(cfg.run_dir / "state.json"), clock)
+        state, _ = _close(cfg, state, clock)
+        record = admission.verify_start_record(cfg.record_path, cfg.seal_sha)
+        if record is None:
+            raise ledger.RunNotEnded("start record does not verify")
+        if clock.wall() < record.end or not ledger.days_closed(cfg.run_dir, record):
+            raise ledger.RunNotEnded(f"now={clock.wall().isoformat()} end={record.end.isoformat()}")
+        _log(cfg.run_dir, clock, SEALED, terminal_status=state.abort or ledger.COMPLETE)
+        return ledger.write_run_manifest(
+            cfg.run_dir, record, cfg.record_path, state, code_sha, config_sha
+        )
+
+
+def _close(cfg: RunConfig, state: State, clock: Clock) -> tuple[State, list[str]]:
+    """Close ended days; a ledger or manifest collision aborts the run (ABORTED_EVIDENCE)."""
+    record = admission.verify_start_record(cfg.record_path, cfg.seal_sha)
+    if record is None:
+        return state, []
+    try:
+        state, days = ledger.close_ended_days(cfg.run_dir, record, state, clock.wall())
+    except ledger.EvidenceCollision as exc:
+        state = load_state(cfg.run_dir / "state.json")
+        return _evidence_abort(cfg.run_dir, state, clock, cfg.run_dir / str(exc)), []
+    for day in days:
+        _log(cfg.run_dir, clock, "DAY_CLOSED", day=day)
+    return state, days
+
+
+def _sealed(run_dir: Path) -> bool:
+    return (run_dir / ledger.RUN_MANIFEST).exists()
 
 
 def _collect(
@@ -261,7 +323,7 @@ def _finalise(cfg: RunConfig, slot: int, state: State, clock: Clock) -> tuple[Op
     identity = [r for r in records if r["name"] == IDENTITY]
     if identity:
         head = {"type": "identity", "day": day, "slot": slot}
-        if not _publish(_identity_path(run_dir, day), _jsonl([head, *identity])):
+        if not durable.publish_new(_identity_path(run_dir, day), _jsonl([head, *identity])):
             return None, _evidence_abort(run_dir, state, clock, _identity_path(run_dir, day))
     slot_records = [r for r in records if r["name"] != IDENTITY]
     head = {
@@ -273,7 +335,7 @@ def _finalise(cfg: RunConfig, slot: int, state: State, clock: Clock) -> tuple[Op
         else None,
     }
     path = run_dir / "slots" / f"slot_{slot:04d}.jsonl.gz"
-    if not _publish(path, _jsonl([head, *slot_records])):
+    if not durable.publish_new(path, _jsonl([head, *slot_records])):
         return None, _evidence_abort(run_dir, state, clock, path)
     issued = all(r["request_status"] in (RESPONSE, EXCEPTION) for r in slot_records)
     status = FILE_COMPLETE if issued else FILE_PARTIAL
@@ -413,23 +475,6 @@ def _identity_claimed(run_dir: Path, day: str) -> bool:
         if datetime.fromisoformat(claim["scheduled_utc"]).date().isoformat() == day:
             return True
     return False
-
-
-def _publish(path: Path, data: bytes) -> bool:
-    """Publish ``data`` at ``path`` without replace. True if published or already identical."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        return path.read_bytes() == data
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.unlink(missing_ok=True)
-    durable.exclusive_write(tmp, data)
-    try:
-        os.link(tmp, path)
-    except FileExistsError:
-        return path.read_bytes() == data
-    finally:
-        tmp.unlink()
-    return True
 
 
 def _evidence_abort(run_dir: Path, state: State, clock: Clock, path: Path) -> State:

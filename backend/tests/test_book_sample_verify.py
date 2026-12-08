@@ -1,0 +1,237 @@
+"""§4 fail-closed evidence verification (PROTOCOL_DRAFT_v5). Synthetic runs only; no network."""
+
+import gzip
+import json
+from datetime import timedelta
+
+import pytest
+
+from tests.test_book_sample_admission import AUTH, SEAL, _write_record
+from tests.test_book_sample_identity import ALL_ZERO_OK
+from tests.test_book_sample_runner import SLOTS, Clock, Transport, _fire
+from tools.book_sample.admission import generate_slots, start_from_authorization
+from tools.book_sample.runner import Response, RunConfig, seal
+from tools.book_sample.verify import verify
+
+END = SLOTS[0] - timedelta(minutes=5) + timedelta(days=14)
+
+
+def _env(tmp_path, rec):
+    run = tmp_path / "run"
+    run.mkdir(exist_ok=True)
+    clock = Clock(SLOTS[0])
+    cfg = RunConfig(run_dir=run, record_path=rec, seal_sha=SEAL, zero=ALL_ZERO_OK)
+    return {"cfg": cfg, "run": run, "clock": clock, "t": Transport(clock, run)}
+
+
+def _seal(env):
+    env["clock"].now = END
+    seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+
+
+@pytest.fixture
+def done(tmp_path):
+    rec, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec)
+    _fire(env, 0)
+    _fire(env, 1)
+    _fire(env, 3, offset=61)
+    _seal(env)
+    return env
+
+
+def _check(env):
+    return verify(env["run"], env["cfg"].record_path)
+
+
+def _has(problems, word):
+    return any(word in p for p in problems)
+
+
+def test_a_clean_run_verifies(done):
+    assert _check(done) == []
+
+
+def test_missing_run_manifest_fails(tmp_path):
+    rec, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec)
+    _fire(env, 0)
+    assert _has(_check(env), "MANIFEST_RUN")
+
+
+def test_unlisted_extra_file_fails(done):
+    (done["run"] / "slots" / "slot_0002.jsonl.gz").write_bytes(b"x")
+    assert _has(_check(done), "unlisted")
+
+
+def test_leftover_temp_file_fails(done):
+    (done["run"] / "state.json.tmp").write_bytes(b"{}")
+    assert _has(_check(done), "unlisted")
+
+
+def test_listed_but_absent_file_fails(done):
+    (done["run"] / "responses" / "1" / "time.json").unlink()
+    assert _has(_check(done), "absent")
+
+
+def test_hash_mismatch_fails(done):
+    (done["run"] / "claims" / "0" / "time.json").write_bytes(b"{}")
+    assert _has(_check(done), "hash")
+
+
+def test_undecodable_record_fails(done):
+    (done["run"] / "slots" / "slot_0001.jsonl.gz").write_bytes(gzip.compress(b"{not json\n"))
+    assert _has(_check(done), "undecodable")
+
+
+def test_edited_run_file_fails(done):
+    with open(done["run"] / "run_log.jsonl", "ab") as fh:
+        fh.write(b'{"event": "late"}\n')
+    assert _has(_check(done), "hash")
+
+
+def test_edited_start_record_fails(done):
+    rec = done["cfg"].record_path
+    rec.write_bytes(rec.read_bytes() + b" ")
+    assert _has(_check(done), "start record")
+
+
+def _rewrite_ledger(env, fn):
+    """Edit the day-0 ledger and re-hash the chain, so only the semantic check can catch it."""
+    import hashlib
+
+    run = env["run"]
+    day = SLOTS[0].date().isoformat()
+    lp = run / "ledger" / f"ledger_{day}.json"
+    doc = json.loads(lp.read_bytes())
+    fn(doc)
+    lp.write_bytes(json.dumps(doc, sort_keys=True).encode())
+    mp = run / "manifests" / f"MANIFEST_{day}.json"
+    m = json.loads(mp.read_bytes())
+    m["files"][f"ledger/ledger_{day}.json"] = hashlib.sha256(lp.read_bytes()).hexdigest()
+    mp.write_bytes(json.dumps(m, sort_keys=True).encode())
+    rp = run / "manifests" / "MANIFEST_RUN.json"
+    r = json.loads(rp.read_bytes())
+    r["daily_manifests"][f"manifests/MANIFEST_{day}.json"] = hashlib.sha256(
+        mp.read_bytes()
+    ).hexdigest()
+    rp.write_bytes(json.dumps(r, sort_keys=True).encode())
+
+
+def test_rehashed_chain_still_verifies(done):
+    _rewrite_ledger(done, lambda d: None)
+    assert _check(done) == []
+
+
+def test_slot_with_a_file_and_a_non_file_status_fails(done):
+    def to_missed(doc):
+        doc["slots"][1]["status"] = "MISSED"
+
+    _rewrite_ledger(done, to_missed)
+    assert _has(_check(done), "file and a non-file status")
+
+
+def test_slot_that_issued_requests_cannot_be_non_file(done):
+    def drop_file(doc):
+        doc["slots"][1].update(status="MISSED", file=None, sha256=None)
+
+    _rewrite_ledger(done, drop_file)
+    problems = _check(done)
+    assert _has(problems, "issued")
+    assert _has(problems, "file and a non-file status")  # slot_0001 is still on disk
+
+
+def test_ledger_missing_a_planned_slot_fails(done):
+    _rewrite_ledger(done, lambda d: d["slots"].pop(50))
+    assert _has(_check(done), "planned slot")
+
+
+def test_file_status_must_match_the_slot_records(done):
+    _rewrite_ledger(done, lambda d: d["slots"][0].update(status="FILE_PARTIAL"))
+    assert _has(_check(done), "FILE_PARTIAL")
+
+
+def test_unknown_status_fails(done):
+    _rewrite_ledger(done, lambda d: d["slots"][2].update(status="FINE"))
+    assert _has(_check(done), "status")
+
+
+@pytest.fixture
+def voided(tmp_path):
+    """Start record A voided, then B activated under the same seal; not yet sealed."""
+    rec_a, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec_a)
+    env["clock"].now = SLOTS[0] + timedelta(seconds=61)
+    from tools.book_sample.runner import run_firing
+
+    assert run_firing(env["cfg"], SLOTS[0], env["t"], env["clock"]).kind == "VOID"
+    auth_b = SLOTS[0] + timedelta(minutes=2)
+    rec_b, _ = _write_record(tmp_path, "B", auth_b)
+    slots_b = generate_slots(start_from_authorization(auth_b))
+    env["cfg"] = RunConfig(run_dir=env["run"], record_path=rec_b, seal_sha=SEAL, zero=ALL_ZERO_OK)
+    env["clock"].now = slots_b[0]
+    env["t"].slot = 0
+    assert run_firing(env["cfg"], slots_b[0], env["t"], env["clock"]).kind == "ADMIT_FIRST"
+    env["end"] = slots_b[0] - timedelta(minutes=5) + timedelta(days=14)
+    return env
+
+
+def _seal_b(env):
+    env["clock"].now = env["end"]
+    seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+
+
+def test_voided_run_verifies_and_lists_the_void(voided):
+    _seal_b(voided)
+    assert _check(voided) == []
+    m = json.loads((voided["run"] / "manifests" / "MANIFEST_RUN.json").read_bytes())
+    assert len(m["voided_start_records"]) == 1
+
+
+@pytest.mark.parametrize("before_seal", [True, False])
+def test_deleted_void_file_fails(voided, before_seal):
+    if not before_seal:
+        _seal_b(voided)
+    next((voided["run"] / "void").glob("*.json")).unlink()
+    if before_seal:
+        _seal_b(voided)
+    assert _has(_check(voided), "void")
+
+
+@pytest.mark.parametrize("before_seal", [True, False])
+def test_edited_void_file_fails(voided, before_seal):
+    if not before_seal:
+        _seal_b(voided)
+    path = next((voided["run"] / "void").glob("*.json"))
+    path.write_bytes(path.read_bytes() + b" ")
+    if before_seal:
+        _seal_b(voided)
+    assert _has(_check(voided), "void")
+
+
+def test_void_added_after_activation_fails(voided):
+    (voided["run"] / "void" / ("e" * 64 + ".json")).write_bytes(b"{}")
+    _seal_b(voided)
+    assert _has(_check(voided), "activation")
+
+
+def test_aborted_run_with_after_abort_slots_verifies(tmp_path):
+    rec, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec)
+    env["t"].replies["time"] = Response(418, [], b"")
+    _fire(env, 0)
+    _seal(env)
+    assert _check(env) == []
+
+
+def test_run_manifest_must_cover_every_planned_day(done):
+    run = done["run"]
+    rp = run / "manifests" / "MANIFEST_RUN.json"
+    r = json.loads(rp.read_bytes())
+    last = sorted(r["daily_manifests"])[-1]
+    del r["daily_manifests"][last]
+    (run / last).unlink()
+    day = last.split("_")[-1][:-5]
+    (run / "ledger" / f"ledger_{day}.json").unlink()
+    rp.write_bytes(json.dumps(r, sort_keys=True).encode())
+    assert _has(_check(done), "planned day")

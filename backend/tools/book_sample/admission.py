@@ -145,7 +145,9 @@ def _first_activation(
     if now < slot_0:
         return Decision(EARLY, 0, record)
     try:
-        durable.exclusive_write(run_dir / ACTIVATION, _activation_bytes(record, now))
+        durable.exclusive_write(
+            run_dir / ACTIVATION, _activation_bytes(record, now, void_inventory(run_dir))
+        )
     except FileExistsError:
         return _slot_admission(run_dir, record, seal_sha, scheduled, now, state)
     return Decision(ADMIT_FIRST, 0, record)
@@ -232,14 +234,23 @@ def _write_void(run_dir: Path, record: StartRecord, now: datetime) -> None:
     durable.exclusive_write(run_dir / VOID_DIR / f"{record.sha256}.json", _json(doc))
 
 
-def _activation_bytes(record: StartRecord, now: datetime) -> bytes:
-    """The `activation.json` body (§3a)."""
+def void_inventory(run_dir: Path) -> dict[str, str]:
+    """Void file name -> SHA-256 of its bytes, so a later edit or deletion is detectable (§3c)."""
+    return {
+        p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted((run_dir / VOID_DIR).glob("*.json"))
+    }
+
+
+def _activation_bytes(record: StartRecord, now: datetime, voids: dict[str, str]) -> bytes:
+    """The `activation.json` body (§3a), with the void inventory as it stood at activation."""
     return _json(
         {
             "start_record_sha256": record.sha256,
             "seal_sha256": record.seal_sha256,
             "slot_0_utc": record.slots[0].isoformat(),
             "activated_utc": now.isoformat(),
+            "voids": voids,
         }
     )
 

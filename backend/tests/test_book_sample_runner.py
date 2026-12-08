@@ -96,6 +96,11 @@ class Transport:
 
 @pytest.fixture
 def env(tmp_path):
+    return _make_env(tmp_path)
+
+
+def _make_env(tmp_path):
+    """A fresh run directory, start record A, fake clock at slot 0 and fake transport."""
     rec, _ = _write_record(tmp_path, "A", AUTH)
     run = tmp_path / "run"
     run.mkdir()
@@ -387,7 +392,7 @@ def test_interrupted_daily_identity(env):
 
 def test_crash_before_publish_rebuilds_the_complete_slot(env, monkeypatch):
     _fire(env, 0)
-    monkeypatch.setattr(runner, "_publish", lambda *a: (_ for _ in ()).throw(Crash()))
+    monkeypatch.setattr(runner.durable, "publish_new", lambda *a: (_ for _ in ()).throw(Crash()))
     with pytest.raises(Crash):
         _fire(env, 1)
     monkeypatch.undo()

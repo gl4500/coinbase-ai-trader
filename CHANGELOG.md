@@ -32,7 +32,19 @@ Format: reverse-chronological by session date.
   `ABORTED_EVIDENCE`); crash recovery rebuilds a slot from claims and responses
   (`INTERRUPTED_UNKNOWN`, `NOT_REQUESTED(INTERRUPTED)`, `FILE_PARTIAL`) through the same code path as a
   normal finish; run log. `HttpTransport` (api.binance.us only, redirects not followed) is never used in tests.
-- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner}.py` (R1, B1, B2 fixtures,
+- `ledger.py` (§4): day close (in every firing, or `close_days`) gives each planned slot exactly one
+  status: unrecorded slots become `MISSED`, or `AFTER_ABORT` after the last runner-recorded slot of an
+  aborted run, saved to state before the ledger is published so a late firing cannot change them;
+  `ledger_<day>.json` and `MANIFEST_<day>.json` (inventory, SHA-256s, slot -> identity dependencies)
+  published without replace and deterministic, so a crash between them republishes identical bytes.
+  `seal` (after the fixed end) writes `MANIFEST_RUN.json` (daily manifests, start record, seal/code/config
+  SHAs, terminal status, run files, voids); after it a firing writes nothing. `activation.json` now records
+  the void inventory (name -> SHA) so a void edited or deleted before the seal is still detected.
+- `verify.py` (§4): fail-closed verifier: unlisted extra, listed-but-absent, hash mismatch, undecodable
+  record, file plus non-file status, issued slot with non-file status, missing planned slot or day,
+  `FILE_*` status vs its records, start-record and activation binding, void inventory, terminal status.
+  `_publish` moved to `durable.publish_new`.
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
 

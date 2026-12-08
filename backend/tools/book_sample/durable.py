@@ -22,6 +22,27 @@ def exclusive_write(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
+def publish_new(path: Path, data: bytes) -> bool:
+    """Publish ``data`` at ``path`` without replace (§4). True if published or already identical.
+
+    The bytes go to an exclusive, fsynced temp file that is hard-linked to ``path``; the link
+    fails if ``path`` exists. False means a different file is already there (a collision).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        return path.read_bytes() == data
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    exclusive_write(tmp, data)
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return path.read_bytes() == data
+    finally:
+        tmp.unlink()
+    return True
+
+
 def atomic_replace(path: Path, data: bytes) -> None:
     """Write ``data`` to a temp file, fsync it, then rename it over ``path``."""
     tmp = path.with_name(path.name + ".tmp")
