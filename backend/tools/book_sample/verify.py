@@ -25,6 +25,7 @@ from tools.book_sample.ledger import (
 )
 
 _ISSUED = ("RESPONSE", "EXCEPTION")
+FINAL_MANIFEST = "manifests/MANIFEST_FINAL.json"
 
 
 def verify(run_dir: Path, record_path: Path) -> list[str]:
@@ -45,6 +46,7 @@ def verify(run_dir: Path, record_path: Path) -> list[str]:
             problems.append(f"{rel} absent or undecodable")
             continue
         listed.update(doc["files"])
+    problems += _final(run_dir, listed)
     problems += _inventory(run_dir, listed)
     problems += _decoding(run_dir, listed)
     problems += _start_record(run_dir, record_path, run)
@@ -59,6 +61,24 @@ def verify(run_dir: Path, record_path: Path) -> list[str]:
         if isinstance(doc, dict) and isinstance(doc.get("files"), dict):
             problems += _ledger(run_dir, rel, doc, slots)
     return problems
+
+
+def _final(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
+    """When the final manifest exists, its analysis outputs join the inventory (§4)."""
+    path = run_dir / FINAL_MANIFEST
+    if not path.exists():
+        return []
+    final = _load_json(path)
+    try:
+        analysis = dict(final["analysis"])
+        run_sha = final["run_manifest"][RUN_MANIFEST]
+    except (KeyError, TypeError, ValueError):
+        return [f"{FINAL_MANIFEST} undecodable or malformed"]
+    listed[FINAL_MANIFEST] = None
+    listed.update(analysis)
+    if run_sha != sha256_file(run_dir / RUN_MANIFEST):
+        return [f"{FINAL_MANIFEST}: run manifest hash mismatch"]
+    return []
 
 
 def _inventory(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
@@ -93,6 +113,8 @@ def _decoding(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
 def _records(path: Path) -> list:
     """Parse a file by its suffix. Raises on any decoding failure."""
     data = path.read_bytes()
+    if path.name.endswith(".md"):
+        return [data.decode("utf-8")]
     if path.name.endswith(".jsonl.gz"):
         data = gzip.decompress(data)
     if path.name.endswith(".jsonl") or path.name.endswith(".jsonl.gz"):

@@ -53,7 +53,16 @@ Format: reverse-chronological by session date.
 - `decide.py` (§6): observed and conservative-sensitivity series (+inf for every non-cost outcome),
   nearest-rank quantiles, coverage (overall and per UTC weekday, exact denominators), decision table at
   $500 in order (INDETERMINATE / FAIL > 46 bp / PASS <= 11 bp both series / INDETERMINATE / INCONCLUSIVE).
-- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide}.py` (R1, B1, B2 fixtures,
+- `report.py` (§7): `run_analysis` verifies the sealed run, classifies, decides and publishes
+  `analysis/report.json` + `report.md` and `MANIFEST_FINAL.json` (run-manifest SHA, output SHAs, decision),
+  all deterministic and without replace (a rerun is a no-op; different bytes = collision). A failed
+  verification gives INDETERMINATE with the problems and no statistics; classification never runs.
+  Per pair x size: class/status/reason/flag/cost-status counts, coverage per day and weekday, median/p90/
+  p99/max for observed, sensitivity, timing-qualified and paired series, spread/impact, UTC-hour and
+  weekday/weekend splits, 20 worst, residual cash; latency, skew and used weight; separate fee line
+  (absent until the taker rate is re-captured); the §8 unmeasured list and the claim limit.
+  `verify.py` inventories the final manifest's analysis outputs and checks its run-manifest SHA.
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
 
