@@ -309,3 +309,17 @@ def test_activation_without_voids_records_an_empty_inventory(env):
     s0 = env["slots"][0]
     _admit(env, s0, s0)
     assert json.loads((env["run"] / "activation.json").read_text())["voids"] == {}
+
+
+def test_exclusive_write_is_complete_or_absent(tmp_path, monkeypatch):
+    from tools.book_sample import durable
+
+    path = tmp_path / "a" / "x.json"
+
+    def boom(src, dst):
+        raise OSError("killed")
+
+    monkeypatch.setattr(durable.os, "link", boom)
+    with pytest.raises(OSError):
+        durable.exclusive_write(path, b"payload")
+    assert not path.exists()

@@ -24,6 +24,7 @@ class State:
     daily_429: dict[str, int] = field(default_factory=dict)
     last_update_id: dict[str, int] = field(default_factory=dict)
     final: dict[int, str] = field(default_factory=dict)
+    abort_slot: Optional[int] = None  # the slot whose firing set ``abort``, when one did
 
 
 def load_state(path: Path) -> State:
@@ -39,9 +40,19 @@ def load_state(path: Path) -> State:
             daily_429={str(k): int(v) for k, v in doc["daily_429"].items()},
             last_update_id={str(k): int(v) for k, v in doc["last_update_id"].items()},
             final={int(k): str(v) for k, v in doc["final"].items()},
+            abort_slot=_optional_int(doc.get("abort_slot")),
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise StateCorrupt(str(exc)) from exc
+
+
+def _optional_int(value: object) -> Optional[int]:
+    """None, or a non-bool int; anything else is corrupt."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"abort_slot {value!r}")
+    return value
 
 
 def save_state(path: Path, state: State) -> None:
@@ -52,5 +63,6 @@ def save_state(path: Path, state: State) -> None:
         "daily_429": state.daily_429,
         "last_update_id": state.last_update_id,
         "final": {str(k): v for k, v in sorted(state.final.items())},
+        "abort_slot": state.abort_slot,
     }
     atomic_replace(path, json.dumps(doc, indent=1, sort_keys=True).encode())

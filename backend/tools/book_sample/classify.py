@@ -98,7 +98,7 @@ def classify_run(run_dir: Path, record_path: Path, zero: ZeroSemantics) -> list[
         head, *records = _lines(run_dir / "slots" / f"slot_{i:04d}.jsonl.gz")
         by_name = {r["name"]: r for r in records}
         ident = _identity(run_dir, head["identity_file"], identities, zero)
-        jump = _clock_jump(records)
+        jump = _clock_jump([*_identity_in_slot(run_dir, head, i), *records])
         time_flags, skew = _time(by_name.get("time"))
         pair_obs = []
         for pair in PAIRS:
@@ -133,7 +133,9 @@ def _observe(
     if rs == "RESPONSE" and r["http_status"] in _STOP:
         return replace(base, book_class=RATE_LIMITED, reason=str(r["http_status"]))
     if rs != "RESPONSE" or r["http_status"] != 200:
-        return replace(base, book_class=HTTP_ERROR, reason=str(r["http_status"]))
+        error = r.get("exception") or {}
+        reason = error.get("class") if rs == "EXCEPTION" else str(r["http_status"])
+        return replace(base, book_class=HTTP_ERROR, reason=reason)
     if not isinstance(parse_depth(base64.b64decode(r["body_b64"])), Book):
         return replace(base, book_class=PARSE_ERROR)
     if ident.status != "OK":
@@ -222,6 +224,15 @@ def _identity(
         else:
             cache[name] = check_identity(base64.b64decode(r["body_b64"]), zero)
     return cache[name]
+
+
+def _identity_in_slot(run_dir: Path, head: dict, slot: int) -> list[dict]:
+    """The identity request records when the day's identity ran in this slot's firing."""
+    name = head.get("identity_file")
+    if not name:
+        return []
+    ident_head, *records = _lines(run_dir / "identity" / name)
+    return records if ident_head.get("slot") == slot else []
 
 
 def _ledger_statuses(run_dir: Path) -> dict[int, str]:

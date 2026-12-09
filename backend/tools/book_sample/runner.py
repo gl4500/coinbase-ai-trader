@@ -69,6 +69,7 @@ FILE_COMPLETE = "FILE_COMPLETE"
 FILE_PARTIAL = "FILE_PARTIAL"
 LOCKED = "LOCKED"
 SEALED = "SEALED"
+CONTENTION_LOG = "lock_contention.jsonl"  # written without the lock, so never sealed evidence
 ABORTED_STATE = "ABORTED_STATE"
 ABORTED_EVIDENCE = "ABORTED_EVIDENCE"
 ABORTED_BAN = "ABORTED_BAN"
@@ -151,7 +152,9 @@ def run_firing(cfg: RunConfig, scheduled: datetime, transport: Transport, clock:
         return Outcome(SEALED)
     with run_lock(cfg.run_dir) as held:
         if not held:
-            _log(cfg.run_dir, clock, LOCKED, scheduled_utc=scheduled.isoformat())
+            _log(
+                cfg.run_dir, clock, LOCKED, scheduled_utc=scheduled.isoformat(), name=CONTENTION_LOG
+            )
             return Outcome(LOCKED)
         return _locked_firing(cfg, scheduled, transport, clock)
 
@@ -161,6 +164,8 @@ def _locked_firing(
 ) -> Outcome:
     """Load state, finalise crashed slots, admit, then collect or record the non-request status."""
     run_dir = cfg.run_dir
+    if _sealed(run_dir):
+        return Outcome(SEALED)
     try:
         state = load_state(run_dir / "state.json")
     except StateCorrupt as exc:
@@ -201,22 +206,35 @@ def close_days(cfg: RunConfig, clock: Clock) -> list[str]:
 def seal(cfg: RunConfig, clock: Clock, code_sha: str, config_sha: str) -> Path:
     """After the fixed end: recover, close every day, then publish the run manifest (§4).
 
-    Raises RunNotEnded before the end, while the lock is held, or when a day cannot close;
-    StateCorrupt on a corrupt state.
+    A run that aborted (or whose state is corrupt, ABORTED_STATE) is sealed even with days that
+    cannot close; the manifest lists them, verification then fails and the report is INDETERMINATE.
+    A second call returns the existing manifest and writes nothing. Raises RunNotEnded before the
+    end, while the lock is held, or when a run that did not abort has a day that cannot close.
     """
-    with run_lock(cfg.run_dir) as held:
+    run_dir = cfg.run_dir
+    with run_lock(run_dir) as held:
         if not held:
             raise ledger.RunNotEnded("run lock held")
-        state = _recover(cfg, load_state(cfg.run_dir / "state.json"), clock)
-        state, _ = _close(cfg, state, clock)
+        if _sealed(run_dir):
+            return run_dir / ledger.RUN_MANIFEST
         record = admission.verify_start_record(cfg.record_path, cfg.seal_sha)
         if record is None:
             raise ledger.RunNotEnded("start record does not verify")
-        if clock.wall() < record.end or not ledger.days_closed(cfg.run_dir, record):
+        if clock.wall() < record.end:
             raise ledger.RunNotEnded(f"now={clock.wall().isoformat()} end={record.end.isoformat()}")
-        _log(cfg.run_dir, clock, SEALED, terminal_status=state.abort or ledger.COMPLETE)
+        try:
+            state = _recover(cfg, load_state(run_dir / "state.json"), clock)
+        except StateCorrupt:
+            _remove_torn(run_dir, clock)
+            terminal = ABORTED_STATE
+        else:
+            state, _ = _close(cfg, state, clock)
+            terminal = state.abort or ledger.COMPLETE
+        if terminal == ledger.COMPLETE and not ledger.days_closed(run_dir, record):
+            raise ledger.RunNotEnded("a day cannot close")
+        _log(run_dir, clock, SEALED, terminal_status=terminal)
         return ledger.write_run_manifest(
-            cfg.run_dir, record, cfg.record_path, state, code_sha, config_sha
+            run_dir, record, cfg.record_path, terminal, code_sha, config_sha
         )
 
 
@@ -300,15 +318,42 @@ def _send(transport: Transport, claim: dict, clock: Clock) -> dict:
 
 
 def _recover(cfg: RunConfig, state: State, clock: Clock) -> State:
-    """Finalise every claimed slot with no final status: a crashed firing (§3c, §3e)."""
+    """Remove torn temp files, then finalise every claimed slot with no final status (§3c, §3e).
+
+    A temp file was never linked into place, so it is not evidence; its removal is logged with its
+    hash. A claim directory with no claim file was never claimed (a kill between mkdir and write).
+    """
+    _remove_torn(cfg.run_dir, clock)
     claims = cfg.run_dir / "claims"
     pending = sorted(
-        int(p.name) for p in claims.glob("*") if p.is_dir() and int(p.name) not in state.final
+        int(p.name)
+        for p in claims.glob("*")
+        if p.is_dir() and int(p.name) not in state.final and has_claims(cfg.run_dir, int(p.name))
     )
     for slot in pending:
         status, state = _finalise(cfg, slot, state, clock)
         _log(cfg.run_dir, clock, "RECOVERED", slot=slot, status=status)
     return state
+
+
+def has_claims(run_dir: Path, slot: int) -> bool:
+    """The slot has at least one claim file (a request may have been sent)."""
+    return any((run_dir / "claims" / str(slot)).glob("*.json"))
+
+
+def _remove_torn(run_dir: Path, clock: Clock) -> None:
+    """Delete every unlinked temp file under the run directory, logging path, size and SHA-256."""
+    for tmp in sorted(run_dir.rglob("*" + durable.TMP_SUFFIX)):
+        data = tmp.read_bytes()
+        _log(
+            run_dir,
+            clock,
+            "TMP_REMOVED",
+            path=tmp.relative_to(run_dir).as_posix(),
+            size=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+        tmp.unlink()
 
 
 def _finalise(cfg: RunConfig, slot: int, state: State, clock: Clock) -> tuple[Optional[str], State]:
@@ -339,7 +384,10 @@ def _finalise(cfg: RunConfig, slot: int, state: State, clock: Clock) -> tuple[Op
         return None, _evidence_abort(run_dir, state, clock, path)
     issued = all(r["request_status"] in (RESPONSE, EXCEPTION) for r in slot_records)
     status = FILE_COMPLETE if issued else FILE_PARTIAL
+    aborted_before = state.abort
     state = _apply_effects(state, records, _tick_sizes(run_dir, day, cfg.zero))
+    if state.abort and not aborted_before:
+        state = replace(state, abort_slot=slot)
     state = replace(state, final={**state.final, slot: status})
     save_state(run_dir / "state.json", state)
     return status, state
@@ -485,10 +533,10 @@ def _evidence_abort(run_dir: Path, state: State, clock: Clock, path: Path) -> St
     return state
 
 
-def _log(run_dir: Path, clock: Clock, event: str, **fields) -> None:
-    """Append one fsynced line to `run_log.jsonl`."""
+def _log(run_dir: Path, clock: Clock, event: str, name: str = "run_log.jsonl", **fields) -> None:
+    """Append one fsynced line to the run log (or, without the lock, the contention log)."""
     line = json.dumps({"wall_utc": clock.wall().isoformat(), "event": event, **fields})
-    with open(run_dir / "run_log.jsonl", "ab") as fh:
+    with open(run_dir / name, "ab") as fh:
         fh.write(line.encode() + b"\n")
         fh.flush()
         os.fsync(fh.fileno())

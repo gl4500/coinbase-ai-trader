@@ -62,6 +62,17 @@ Format: reverse-chronological by session date.
   weekday/weekend splits, 20 worst, residual cash; latency, skew and used weight; separate fee line
   (absent until the taker rate is re-captured); the §8 unmeasured list and the claim limit.
   `verify.py` inventories the final manifest's analysis outputs and checks its run-manifest SHA.
+- Pre-review fixes (fresh-agent review of e19fbfb): `exclusive_write` is temp + link (a file is
+  complete or absent); recovery removes unlinked temp files (logged with SHA-256) and treats an empty
+  claim directory as never claimed; `seal` is idempotent and re-checked under the lock, and lock
+  contention goes to non-evidence `lock_contention.jsonl`, so nothing changes a sealed run; `seal` after
+  the end also covers terminal aborts with unclosable days or corrupt state (`unclosed_days`, report
+  INDETERMINATE); the verifier cross-checks claims and responses against slot and identity records, runs
+  the full start-record check and checks manifest dependencies, and ignores pending analysis outputs
+  until the final manifest exists, so a crash mid-analysis no longer publishes a false INDETERMINATE;
+  `state.abort_slot` places AFTER_ABORT; report splits carry spread/impact and notional counts; the
+  taker fee is required at analysis; CLOCK_JUMP includes the slot's identity request; an exception's
+  HTTP_ERROR reason is its class.
 - Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.

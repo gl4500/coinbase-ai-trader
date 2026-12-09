@@ -499,3 +499,58 @@ def test_interrupted_last_request_still_makes_the_slot_partial(env):
     _fire(env, 2)
     assert _records(env, 1)["depth_ETHUSD"]["request_status"] == "INTERRUPTED_UNKNOWN"
     assert _state(env).final[1] == "FILE_PARTIAL"
+
+
+# --- torn writes (pre-review T5) -----------------------------------------------------------------
+
+
+def test_empty_claim_directory_counts_as_never_claimed(env):
+    _fire(env, 0)
+    (env["run"] / "claims" / "1").mkdir()
+    out = _fire(env, 2)
+    assert out.status == "FILE_COMPLETE"
+    assert 1 not in _state(env).final
+
+
+def test_crash_while_writing_a_claim_leaves_no_claim_and_the_temp_is_removed(env, monkeypatch):
+    _fire(env, 0)
+    real = runner.durable.os.link
+
+    def die(src, dst):
+        if "claims" in str(dst) and dst.endswith("depth_BTCUSD.json"):
+            raise Crash()
+        return real(src, dst)
+
+    monkeypatch.setattr(runner.durable.os, "link", die)
+    with pytest.raises(Crash):
+        _fire(env, 1)
+    monkeypatch.undo()
+    assert (env["run"] / "claims" / "1" / "depth_BTCUSD.json.tmp").exists()
+    _fire(env, 2)
+    assert not list(env["run"].rglob("*.tmp"))
+    recs = _records(env, 1)
+    assert recs["depth_BTCUSD"]["request_status"] == "NOT_REQUESTED"
+    assert [n for s, n in env["t"].sent if s == 1] == ["time"]
+    log = [json.loads(x) for x in (env["run"] / "run_log.jsonl").read_text().splitlines()]
+    removed = [e for e in log if e["event"] == "TMP_REMOVED"]
+    assert removed and removed[0]["path"] == "claims/1/depth_BTCUSD.json.tmp"
+    assert "sha256" in removed[0]
+
+
+def test_crash_before_a_response_is_linked_is_interrupted(env, monkeypatch):
+    _fire(env, 0)
+    real = runner.durable.os.link
+
+    def die(src, dst):
+        if "responses" in str(dst) and dst.endswith("time.json"):
+            raise Crash()
+        return real(src, dst)
+
+    monkeypatch.setattr(runner.durable.os, "link", die)
+    with pytest.raises(Crash):
+        _fire(env, 1)
+    monkeypatch.undo()
+    _fire(env, 2)
+    assert _records(env, 1)["time"]["request_status"] == "INTERRUPTED_UNKNOWN"
+    assert _state(env).final[1] == "FILE_PARTIAL"
+    assert not list(env["run"].rglob("*.tmp"))

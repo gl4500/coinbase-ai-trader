@@ -31,7 +31,8 @@ NO_FILE_STATUSES = ("LATE", "SKIPPED_COOLDOWN", AFTER_ABORT, MISSED)
 COMPLETE = "COMPLETE"
 RUN_MANIFEST = "manifests/MANIFEST_RUN.json"
 RUN_FILES = ("activation.json", "state.json", "run_log.jsonl")
-NON_EVIDENCE = ("run.lock",)  # the OS lock file: empty, byte-locked while held, never evidence
+# Never evidence: the OS lock file (empty, byte-locked while held) and the log written without it.
+NON_EVIDENCE = ("run.lock", "lock_contention.jsonl")
 
 
 class EvidenceCollision(Exception):
@@ -48,7 +49,7 @@ def close_ended_days(
     """Close every planned UTC day that has ended and has no daily manifest yet.
 
     Unrecorded slots get MISSED, or AFTER_ABORT when the run has aborted and the slot is later than
-    every runner-recorded slot. The statuses are saved in ``state.final`` before the ledger is
+    the slot that set the abort (without one, the last runner-recorded slot). The statuses are saved in ``state.final`` before the ledger is
     published, so a later firing for the slot is a duplicate and cannot change it. A day holding a
     claimed slot with no final status (an unrecoverable collision) is not closed, nor any later day.
     Returns the new state and the days closed by this call. Raises EvidenceCollision.
@@ -62,7 +63,10 @@ def close_ended_days(
         if (run_dir / _manifest_rel(day)).exists():
             continue
         slots = _day_slots(record, day)
-        if any(i not in state.final and (run_dir / "claims" / str(i)).exists() for i in slots):
+        if any(
+            i not in state.final and any((run_dir / "claims" / str(i)).glob("*.json"))
+            for i in slots
+        ):
             break
         state = _fill(state, slots)
         save_state(run_dir / "state.json", state)
@@ -80,14 +84,16 @@ def write_run_manifest(
     run_dir: Path,
     record: StartRecord,
     record_path: Path,
-    state: State,
+    terminal_status: str,
     code_sha: str,
     config_sha: str,
 ) -> Path:
-    """Publish MANIFEST_RUN.json (§4). The caller has checked the end and ``days_closed``.
+    """Publish MANIFEST_RUN.json (§4). The caller has checked the end; days without a daily
+    manifest (only possible after an abort) are listed in ``unclosed_days``.
 
     Raises EvidenceCollision if a different manifest exists.
     """
+    closed = [d for d in _days(record) if (run_dir / _manifest_rel(d)).exists()]
     run_files = [p for p in RUN_FILES if (run_dir / p).exists()]
     run_files += [f"{VOID_DIR}/{p.name}" for p in sorted((run_dir / VOID_DIR).glob("*.json"))]
     doc = {
@@ -96,10 +102,11 @@ def write_run_manifest(
         "seal_sha256": record.seal_sha256,
         "code_sha256": code_sha,
         "config_sha256": config_sha,
-        "terminal_status": state.abort or COMPLETE,
+        "terminal_status": terminal_status,
         "daily_manifests": {
-            _manifest_rel(d): sha256_file(run_dir / _manifest_rel(d)) for d in _days(record)
+            _manifest_rel(d): sha256_file(run_dir / _manifest_rel(d)) for d in closed
         },
+        "unclosed_days": [d.isoformat() for d in _days(record) if d not in closed],
         "run_files": {p: sha256_file(run_dir / p) for p in run_files},
         "voided_start_records": [p.stem for p in sorted((run_dir / VOID_DIR).glob("*.json"))],
     }
@@ -133,9 +140,12 @@ def _day_slots(record: StartRecord, day: date) -> list[int]:
 
 
 def _fill(state: State, slots: list[int]) -> State:
-    """Give each unrecorded slot MISSED, or AFTER_ABORT after the last runner record of an aborted run."""
-    recorded = [i for i, s in state.final.items() if s not in (MISSED, AFTER_ABORT)]
-    last = max(recorded, default=-1)
+    """Each unrecorded slot: AFTER_ABORT after the abort slot (or the last record), else MISSED."""
+    if state.abort_slot is not None:
+        last = state.abort_slot
+    else:  # an abort with no slot (e.g. ABORTED_BINDING): after the last runner-recorded slot
+        recorded = [i for i, s in state.final.items() if s not in (MISSED, AFTER_ABORT)]
+        last = max(recorded, default=-1)
     final = dict(state.final)
     for i in slots:
         if i not in final:

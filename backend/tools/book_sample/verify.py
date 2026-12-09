@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from tools.book_sample.admission import ACTIVATION, VOID_DIR, void_inventory
+from tools.book_sample.admission import ACTIVATION, VOID_DIR, verify_start_record, void_inventory
 from tools.book_sample.ledger import (
     COMPLETE,
     FILE_COMPLETE,
@@ -26,6 +26,11 @@ from tools.book_sample.ledger import (
 
 _ISSUED = ("RESPONSE", "EXCEPTION")
 FINAL_MANIFEST = "manifests/MANIFEST_FINAL.json"
+REPORT_JSON = "analysis/report.json"
+REPORT_MD = "analysis/report.md"
+# Before the final manifest exists these may be absent, half-published or torn: the analysis
+# writes them, so they are not yet evidence and are ignored rather than failing the retry.
+_PENDING = tuple(p + s for p in (REPORT_JSON, REPORT_MD, FINAL_MANIFEST) for s in ("", ".tmp"))
 
 
 def verify(run_dir: Path, record_path: Path) -> list[str]:
@@ -87,6 +92,8 @@ def _inventory(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
     present = {p.relative_to(run_dir).as_posix() for p in run_dir.rglob("*") if p.is_file()} - set(
         NON_EVIDENCE
     )
+    if not (run_dir / FINAL_MANIFEST).exists():
+        present -= set(_PENDING)
     problems += [f"unlisted extra file {rel}" for rel in sorted(present - set(listed))]
     for rel, sha in sorted(listed.items()):
         if rel not in present:
@@ -131,6 +138,8 @@ def _start_record(run_dir: Path, record_path: Path, run: dict) -> list[str]:
     bound = activation.get("start_record_sha256") if isinstance(activation, dict) else None
     if sha != run.get("start_record", {}).get("sha256") or sha != bound:
         return ["start record hash does not match the run manifest and activation"]
+    if verify_start_record(record_path, str(run.get("seal_sha256"))) is None:
+        return ["start record unverified (countersignature, seal SHA or §3 rule)"]
     return []
 
 
@@ -180,13 +189,30 @@ def _ledger(run_dir: Path, manifest_rel: str, manifest: dict, slots: list) -> li
         problems.append(f"{ledger_rel}: not exactly one status per planned slot")
     for e in entries:
         problems += _entry(run_dir, ledger_rel, manifest["files"], e)
+    if manifest.get("dependencies") != _dependencies(run_dir, entries):
+        problems.append(f"{manifest_rel}: dependencies do not match the slot headers")
     return problems
+
+
+def _dependencies(run_dir: Path, entries: list) -> dict:
+    """Slot file -> the identity file its header names, for every file entry that decodes."""
+    deps = {}
+    for e in entries:
+        rel = e.get("file")
+        if not rel:
+            continue
+        try:
+            name = _records(run_dir / rel)[0].get("identity_file")
+        except (OSError, EOFError, ValueError, gzip.BadGzipFile, IndexError, AttributeError):
+            continue
+        deps[rel] = f"identity/{name}" if name else None
+    return deps
 
 
 def _entry(run_dir: Path, ledger_rel: str, files: dict, e: dict) -> list[str]:
     slot, status, rel = e.get("slot"), e.get("status"), e.get("file")
     where = f"{ledger_rel} slot {slot}"
-    issued = isinstance(slot, int) and (run_dir / "claims" / str(slot)).exists()
+    issued = isinstance(slot, int) and any((run_dir / "claims" / str(slot)).glob("*.json"))
     on_disk = isinstance(slot, int) and (run_dir / slot_rel(slot)).exists()
     if status in NO_FILE_STATUSES:
         problems = []
@@ -200,13 +226,44 @@ def _entry(run_dir: Path, ledger_rel: str, files: dict, e: dict) -> list[str]:
     if rel != slot_rel(slot) or files.get(rel) != e.get("sha256"):
         return [f"{where}: file entry does not match the manifest"]
     try:
-        records = _records(run_dir / rel)[1:]
-    except (OSError, EOFError, ValueError, gzip.BadGzipFile):
+        head, *records = _records(run_dir / rel)
+        identity = _identity_records(run_dir, head, slot)
+    except (OSError, EOFError, ValueError, gzip.BadGzipFile, IndexError):
         return []  # reported by _decoding
+    problems = []
     complete = all(r.get("request_status") in _ISSUED for r in records)
     if (status == FILE_COMPLETE) != complete:
-        return [f"{where}: status {status} does not match its records"]
-    return []
+        problems.append(f"{where}: status {status} does not match its records")
+    if not _claims_match(run_dir, slot, [*identity, *records]):
+        problems.append(f"{where}: claims and responses do not match the slot records")
+    return problems
+
+
+def _identity_records(run_dir: Path, head: dict, slot: int) -> list[dict]:
+    """The identity request records if the day's identity ran in this slot."""
+    name = head.get("identity_file") if isinstance(head, dict) else None
+    if not name:
+        return []
+    path = run_dir / "identity" / name
+    if not path.is_file():
+        return []
+    ident_head, *records = _records(path)
+    return records if ident_head.get("slot") == slot else []
+
+
+def _claims_match(run_dir: Path, slot: int, records: list[dict]) -> bool:
+    """§3e: a claim for exactly the issued or interrupted requests, and a response file, equal to
+    its record, for exactly the issued ones. Catches a deleted claim, response or edited response.
+    """
+    claimed = {p.stem for p in (run_dir / "claims" / str(slot)).glob("*.json")}
+    responses = {p.stem: _load_json(p) for p in (run_dir / "responses" / str(slot)).glob("*.json")}
+    want_claims = {
+        r.get("name")
+        for r in records
+        if r.get("request_status") in (*_ISSUED, "INTERRUPTED_UNKNOWN")
+    }
+    want_responses = {r.get("name"): r for r in records if r.get("request_status") in _ISSUED}
+    return claimed == want_claims and responses == want_responses
 
 
 def _load_json(path: Path):

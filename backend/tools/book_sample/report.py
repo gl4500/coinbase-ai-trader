@@ -30,10 +30,8 @@ from tools.book_sample.decide import (
 )
 from tools.book_sample.identity import PAIRS, ZeroSemantics
 from tools.book_sample.ledger import RUN_MANIFEST, EvidenceCollision, sha256_file
-from tools.book_sample.verify import FINAL_MANIFEST, verify
+from tools.book_sample.verify import FINAL_MANIFEST, REPORT_JSON, REPORT_MD, verify
 
-REPORT_JSON = "analysis/report.json"
-REPORT_MD = "analysis/report.md"
 QUANTILES = {"median": Decimal("0.5"), "p90": Decimal("0.9"), "p99": Decimal("0.99")}
 WORST_N = 20
 UNMEASURED = (  # §8, verbatim list
@@ -62,17 +60,19 @@ class NotSealed(Exception):
 
 
 def run_analysis(
-    run_dir: Path, record_path: Path, zero: ZeroSemantics, taker_fee_bp: Optional[Decimal]
+    run_dir: Path, record_path: Path, zero: ZeroSemantics, taker_fee_bp: Decimal
 ) -> Path:
     """Verify, classify, decide, report, then publish the final manifest. Returns its path.
 
-    ``taker_fee_bp`` is the re-captured published taker rate per side in bp, or None if not yet
-    recaptured. Raises NotSealed without a run manifest, EvidenceCollision if an output differs.
+    ``taker_fee_bp`` is the re-captured published taker rate per side in bp. It is required: the
+    outputs are permanent, and §7 requires the fee line. Raises TypeError without it, NotSealed
+    without a run manifest, EvidenceCollision if an output differs.
     """
+    _require_fee(taker_fee_bp)
     if not (run_dir / RUN_MANIFEST).exists():
         raise NotSealed(str(run_dir))
     problems = verify(run_dir, record_path)
-    terminal = json.loads((run_dir / RUN_MANIFEST).read_bytes())["terminal_status"]
+    terminal = _terminal(run_dir / RUN_MANIFEST)
     obs = [] if problems else classify_run(run_dir, record_path, zero)
     decision = decide(obs, verified=not problems, terminal_status=terminal)
     report = build_report(obs, decision, problems, terminal, taker_fee_bp)
@@ -88,12 +88,21 @@ def run_analysis(
     return run_dir / FINAL_MANIFEST
 
 
+def _terminal(path: Path) -> str:
+    """The run manifest's terminal status, or UNKNOWN when it cannot be read (verification fails)."""
+    try:
+        status = json.loads(path.read_bytes())["terminal_status"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "UNKNOWN"
+    return status if isinstance(status, str) else "UNKNOWN"
+
+
 def build_report(
     obs: Sequence[Observation],
     decision: Decision,
     problems: Sequence[str],
     terminal_status: str,
-    taker_fee_bp: Optional[Decimal],
+    taker_fee_bp: Decimal,
 ) -> dict:
     """The §7 report as plain JSON-ready data. Statistics only when verification passed."""
     report = {
@@ -102,7 +111,7 @@ def build_report(
         "medians_at_500": {f"{p} {k}": _num(m) for (p, k), m in decision.medians.items()},
         "terminal_status": terminal_status,
         "verification_problems": list(problems),
-        "fee_line": _fee_line(taker_fee_bp),
+        "fee_line": _fee_line(_require_fee(taker_fee_bp)),
         "cost_components": {
             "fees": "the fee line above, never inside the book statistics",
             "book": "spread and impact from the returned order book",
@@ -156,11 +165,12 @@ def _size(mine: list[Observation], valid: list[Observation], pair: str, size: in
         "impact_bp": _dist([c.impact_bp for c in computed]),
         "timing_qualified": _dist(_series(valid, size, lambda o: not o.flags)),
         "paired": _dist(_series(valid, size, lambda o: UNPAIRED not in o.flags)),
+        "notional": dict(sorted(Counter(str(c.notional) for c in computed).items())),
         "by_utc_hour": {
-            f"{h:02d}": _dist(_series(valid, size, lambda o, h=h: _hour(o) == h)) for h in range(24)
+            f"{h:02d}": _split(valid, size, lambda o, h=h: _hour(o) == h) for h in range(24)
         },
-        "weekday": _dist(_series(valid, size, lambda o: _weekday(o) < 5)),
-        "weekend": _dist(_series(valid, size, lambda o: _weekday(o) >= 5)),
+        "weekday": _split(valid, size, lambda o: _weekday(o) < 5),
+        "weekend": _split(valid, size, lambda o: _weekday(o) >= 5),
         "residual_cash_usd": _summary([c.residual for c in computed]),
         "worst": [
             {
@@ -173,6 +183,17 @@ def _size(mine: list[Observation], valid: list[Observation], pair: str, size: in
             }
             for o in sorted(valid, key=lambda o: (-cost_or_inf(o, size), o.slot))[:WORST_N]
         ],
+    }
+
+
+def _split(valid: list[Observation], size: int, keep: Callable[[Observation], bool]) -> dict:
+    """The book cost and its spread/impact split for the books ``keep`` selects (§7)."""
+    chosen = [o for o in valid if keep(o)]
+    computed = [o.costs[size] for o in chosen if o.costs[size].status == COST]
+    return {
+        "book_bp": _dist([cost_or_inf(o, size) for o in chosen]),
+        "spread_bp": _dist([c.spread_bp for c in computed]),
+        "impact_bp": _dist([c.impact_bp for c in computed]),
     }
 
 
@@ -196,9 +217,14 @@ def _summary(values: list[Decimal]) -> dict:
     return out
 
 
-def _fee_line(taker_fee_bp: Optional[Decimal]) -> dict:
-    if taker_fee_bp is None:
-        return {"round_trip_bp": None, "note": "taker rate not yet re-captured; no fee line"}
+def _require_fee(taker_fee_bp: object) -> Decimal:
+    """The taker rate as a finite Decimal >= 0. Raises TypeError otherwise."""
+    if not isinstance(taker_fee_bp, Decimal) or not taker_fee_bp.is_finite() or taker_fee_bp < 0:
+        raise TypeError(f"taker_fee_bp must be a finite Decimal >= 0, got {taker_fee_bp!r}")
+    return taker_fee_bp
+
+
+def _fee_line(taker_fee_bp: Decimal) -> dict:
     return {
         "round_trip_bp": _num(2 * taker_fee_bp),
         "note": "2 x the re-captured published taker rate; the account's actual tier is unverified",

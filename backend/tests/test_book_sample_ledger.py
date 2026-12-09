@@ -229,3 +229,50 @@ def test_after_the_seal_a_firing_writes_nothing(env):
     assert out.kind == "SEALED"
     assert close_days(env["cfg"], env["clock"]) == []
     assert {p: p.read_bytes() for p in env["run"].rglob("*") if p.is_file()} == snap
+
+
+def _snapshot(env):
+    return {
+        p: p.read_bytes() for p in env["run"].rglob("*") if p.is_file() and p.name != "run.lock"
+    }
+
+
+def test_a_second_seal_returns_the_manifest_and_writes_nothing(env):
+    _fire(env, 0)
+    env["clock"].now = END
+    path = seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+    snap = _snapshot(env)
+    assert seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64) == path
+    assert _snapshot(env) == snap
+
+
+def test_a_firing_that_takes_the_lock_after_the_seal_writes_nothing(env):
+    _fire(env, 0)
+    env["clock"].now = END
+    seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+    snap = _snapshot(env)
+    out = runner._locked_firing(env["cfg"], SLOTS[5], env["t"], env["clock"])
+    assert out.kind == "SEALED"
+    assert _snapshot(env) == snap
+
+
+def test_lock_contention_never_touches_the_run_log(env):
+    _fire(env, 0)
+    log = (env["run"] / "run_log.jsonl").read_bytes()
+    with runner.run_lock(env["run"]) as held:
+        assert held
+        out = run_firing(env["cfg"], SLOTS[1], env["t"], env["clock"])
+    assert out.kind == "LOCKED"
+    assert (env["run"] / "run_log.jsonl").read_bytes() == log
+    assert b"LOCKED" in (env["run"] / "lock_contention.jsonl").read_bytes()
+
+
+def test_gap_after_an_abort_is_after_abort_even_before_a_late_slot(env):
+    _fire(env, 0)
+    env["t"].replies["time"] = Response(418, [], b"")
+    _fire(env, 1)
+    _fire(env, 3, offset=61)  # LATE is decided before the abort (§3b)
+    _close(env, DAY1)
+    st = _status(env)
+    assert (st[1], st[2], st[3], st[4]) == ("FILE_PARTIAL", "AFTER_ABORT", "LATE", "AFTER_ABORT")
+    assert _state(env).abort_slot == 1

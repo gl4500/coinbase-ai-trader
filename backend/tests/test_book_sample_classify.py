@@ -265,3 +265,23 @@ def test_used_weight_and_skew_are_kept(env):
     o = _run(env)[(0, "BTCUSD")]
     assert o.used_weight == 57
     assert abs(o.skew_seconds) < D("1")
+
+
+def test_clock_jump_during_the_identity_request_counts(env):
+    class JumpOnIdentity(NowTransport):
+        def fetch(self, url, timeout):
+            if "exchangeInfo" in url:
+                self.clock.now += timedelta(seconds=2.5)
+            return super().fetch(url, timeout)
+
+    t = JumpOnIdentity(env["clock"], env["run"])
+    t.replies.update(env["t"].replies)
+    env["t"] = t
+    _fire(env, 0)
+    assert "CLOCK_JUMP" in _run(env)[(0, "BTCUSD")].flags
+
+
+def test_exception_reason_is_the_exception_class(env):
+    env["t"].replies["depth_ETHUSD"] = TimeoutError("timed out")
+    _fire(env, 0)
+    assert _run(env)[(0, "ETHUSD")].reason == "TimeoutError"

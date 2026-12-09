@@ -235,3 +235,74 @@ def test_run_manifest_must_cover_every_planned_day(done):
     (run / "ledger" / f"ledger_{day}.json").unlink()
     rp.write_bytes(json.dumps(r, sort_keys=True).encode())
     assert _has(_check(done), "planned day")
+
+
+# --- claims, responses and slot records agree (pre-review T4) ------------------------------------
+
+
+@pytest.fixture
+def fired(tmp_path):
+    rec, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec)
+    _fire(env, 0)
+    _fire(env, 1)
+    return env
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["claims/1/depth_BTCUSD.json", "responses/1/time.json", "claims/0/exchangeInfo.json"],
+)
+def test_evidence_deleted_before_the_seal_is_detected(fired, rel):
+    (fired["run"] / rel).unlink()
+    _seal(fired)
+    assert _has(_check(fired), "do not match")
+
+
+def test_response_edited_before_the_seal_is_detected(fired):
+    p = fired["run"] / "responses" / "1" / "depth_ETHUSD.json"
+    doc = json.loads(p.read_bytes())
+    doc["http_status"] = 500
+    p.write_bytes(json.dumps(doc, sort_keys=True).encode())
+    _seal(fired)
+    assert _has(_check(fired), "do not match")
+
+
+def test_identity_response_edited_before_the_seal_is_detected(fired):
+    p = fired["run"] / "responses" / "0" / "exchangeInfo.json"
+    doc = json.loads(p.read_bytes())
+    doc["body_b64"] = ""
+    p.write_bytes(json.dumps(doc, sort_keys=True).encode())
+    _seal(fired)
+    assert _has(_check(fired), "do not match")
+
+
+def test_untampered_fired_run_verifies(fired):
+    _seal(fired)
+    assert _check(fired) == []
+
+
+# --- start record and dependencies (pre-review T10) ----------------------------------------------
+
+
+def test_removed_countersignature_fails(done):
+    done["cfg"].record_path.with_name("A.countersign.json").unlink()
+    assert _has(_check(done), "start record")
+
+
+def test_wrong_slot_dependency_fails(done):
+    import hashlib
+
+    run = done["run"]
+    day = SLOTS[0].date().isoformat()
+    mp = run / "manifests" / f"MANIFEST_{day}.json"
+    m = json.loads(mp.read_bytes())
+    m["dependencies"]["slots/slot_0001.jsonl.gz"] = None
+    mp.write_bytes(json.dumps(m, sort_keys=True).encode())
+    rp = run / "manifests" / "MANIFEST_RUN.json"
+    r = json.loads(rp.read_bytes())
+    r["daily_manifests"][f"manifests/MANIFEST_{day}.json"] = hashlib.sha256(
+        mp.read_bytes()
+    ).hexdigest()
+    rp.write_bytes(json.dumps(r, sort_keys=True).encode())
+    assert _has(_check(done), "dependencies")

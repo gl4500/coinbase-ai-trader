@@ -90,17 +90,16 @@ def test_report_holds_counts_coverage_and_distributions(env):
     assert s["sensitivity"]["median"] == "Infinity"
     assert D(s["observed"]["median"]) == D(s["spread_bp"]["median"]) + D(s["impact_bp"]["median"])
     assert s["timing_qualified"]["n"] == 2 and s["paired"]["n"] == 2
-    assert s["by_utc_hour"]["00"]["n"] == 2
+    assert s["by_utc_hour"]["00"]["book_bp"]["n"] == 2
     assert len(s["worst"]) == 2
     assert btc["latency_seconds"]["n"] == 2
 
 
-def test_fee_line_is_separate_and_absent_until_recaptured(env):
+def test_analysis_without_the_fee_is_refused_and_writes_nothing(env):
     _sealed(env)
-    _analyse(env, fee=None)
-    r = _report(env)
-    assert r["fee_line"]["round_trip_bp"] is None
-    assert "not yet re-captured" in r["fee_line"]["note"]
+    with pytest.raises(TypeError):
+        _analyse(env, fee=None)
+    assert not (env["run"] / "analysis").exists()
 
 
 def test_failed_verification_gives_indeterminate_and_no_statistics(env):
@@ -122,11 +121,14 @@ def test_edited_analysis_output_fails_verification(env):
     assert any("hash mismatch" in p for p in verify(env["run"], env["cfg"].record_path))
 
 
-def test_analysis_output_without_a_final_manifest_is_unlisted(env):
+def test_a_planted_report_before_the_final_manifest_is_a_collision(env):
     _sealed(env)
     (env["run"] / "analysis").mkdir()
     (env["run"] / "analysis" / "report.json").write_bytes(b"{}")
-    assert any("unlisted" in p for p in verify(env["run"], env["cfg"].record_path))
+    with pytest.raises(EvidenceCollision):
+        _analyse(env)
+    assert (env["run"] / "analysis" / "report.json").read_bytes() == b"{}"
+    assert not (env["run"] / "manifests" / "MANIFEST_FINAL.json").exists()
 
 
 def _obs(i, pair, bp, flags=()):
@@ -216,6 +218,119 @@ def test_a_different_final_manifest_is_never_replaced(env):
 
 
 def test_unmeasured_list_is_the_protocol_section_8_list():
-    r = build_report([], decide([], False, "COMPLETE"), ["x"], "COMPLETE", None)
+    r = build_report([], decide([], False, "COMPLETE"), ["x"], "COMPLETE", FEE)
     assert len(r["cost_components"]["unmeasured"]) == 10
     assert r["cost_components"]["unmeasured"][-1] == "regimes outside these 14 days"
+
+
+# --- crash during the analysis (pre-review T1) ---------------------------------------------------
+
+
+def test_torn_report_temp_file_does_not_poison_the_retry(env):
+    _sealed(env)
+    (env["run"] / "analysis").mkdir()
+    (env["run"] / "analysis" / "report.json.tmp").write_bytes(b'{"decis')
+    _analyse(env)
+    assert _report(env)["verification_problems"] == []
+    assert verify(env["run"], env["cfg"].record_path) == []
+
+
+@pytest.mark.parametrize("dies_at", ["report.md", "MANIFEST_FINAL.json"])
+def test_crash_between_analysis_publishes_then_retry_completes(env, monkeypatch, dies_at):
+    from tools.book_sample import durable
+
+    _sealed(env)
+    real = durable.publish_new
+
+    def die(path, data):
+        if path.name == dies_at:
+            raise RuntimeError("killed")
+        return real(path, data)
+
+    monkeypatch.setattr(durable, "publish_new", die)
+    with pytest.raises(RuntimeError):
+        _analyse(env)
+    monkeypatch.undo()
+    _analyse(env)
+    assert _report(env)["verification_problems"] == []
+    assert verify(env["run"], env["cfg"].record_path) == []
+
+
+def test_other_files_in_analysis_still_fail_before_the_final_manifest(env):
+    _sealed(env)
+    (env["run"] / "analysis").mkdir()
+    (env["run"] / "analysis" / "notes.txt").write_bytes(b"x")
+    assert any("unlisted" in p for p in verify(env["run"], env["cfg"].record_path))
+
+
+# --- terminal aborts still get a run manifest and a report (pre-review T6) ------------------------
+
+
+def test_evidence_collision_run_is_sealed_and_reported_indeterminate(env):
+    _fire(env, 0)
+    planted = env["run"] / "slots" / "slot_0001.jsonl.gz"
+    planted.write_bytes(b"someone else's file")
+    _fire(env, 1)
+    env["clock"].now = END
+    path = seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+    m = json.loads(path.read_bytes())
+    assert m["terminal_status"] == "ABORTED_EVIDENCE"
+    assert SLOTS[0].date().isoformat() in m["unclosed_days"]
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "run aborted: ABORTED_EVIDENCE" in r["reasons"]
+    assert planted.read_bytes() == b"someone else's file"
+
+
+def test_corrupt_state_run_is_sealed_and_reported_indeterminate(env):
+    _fire(env, 0)
+    (env["run"] / "state.json").write_text("{")
+    env["clock"].now = END
+    path = seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+    m = json.loads(path.read_bytes())
+    assert m["terminal_status"] == "ABORTED_STATE"
+    assert len(m["unclosed_days"]) == 14
+    _analyse(env)
+    assert _report(env)["decision"] == "INDETERMINATE"
+    assert (env["run"] / "state.json").read_text() == "{"
+
+
+def test_a_complete_run_still_needs_every_day_closed(env, monkeypatch):
+    from tools.book_sample import ledger as ledger_mod
+    from tools.book_sample.ledger import RunNotEnded
+
+    _fire(env, 0)
+    monkeypatch.setattr(
+        ledger_mod, "close_ended_days", lambda run_dir, record, state, now: (state, [])
+    )
+    env["clock"].now = END
+    with pytest.raises(RunNotEnded):
+        seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+
+
+def test_malformed_run_manifest_gives_an_indeterminate_report(env):
+    _sealed(env)
+    (env["run"] / "manifests" / "MANIFEST_RUN.json").write_bytes(b"[]")
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert r["terminal_status"] == "UNKNOWN"
+
+
+# --- report detail (pre-review T8, T9) -----------------------------------------------------------
+
+
+def test_splits_carry_spread_and_impact_and_notional_counts():
+    obs = [_obs(i, p, "5") for i in range(4) for p in ("BTCUSD", "ETHUSD")]
+    r = build_report(obs, decide(obs, True, "COMPLETE"), [], "COMPLETE", FEE)
+    s = r["pairs"]["BTCUSD"]["sizes"]["500"]
+    for split in (s["by_utc_hour"]["00"], s["weekday"], s["weekend"]):
+        assert set(split) >= {"book_bp", "spread_bp", "impact_bp"}
+    assert s["by_utc_hour"]["00"]["spread_bp"]["median"] == "1"
+    assert s["notional"] == {"None": 4}
+
+
+def test_analysis_requires_the_fee():
+    with pytest.raises(TypeError):
+        build_report([], decide([], False, "COMPLETE"), ["x"], "COMPLETE", None)
