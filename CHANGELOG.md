@@ -44,7 +44,16 @@ Format: reverse-chronological by session date.
   record, file plus non-file status, issued slot with non-file status, missing planned slot or day,
   `FILE_*` status vs its records, start-record and activation binding, void inventory, terminal status.
   `_publish` moved to `durable.publish_new`.
-- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify}.py` (R1, B1, B2 fixtures,
+- `classify.py` (§5, §6): every planned (slot, pair) from the sealed evidence, classes in table order
+  (`NO_RECORD` with the slot status, `NOT_REQUESTED` with the stop reason, `INTERRUPTED`, `RATE_LIMITED`,
+  `HTTP_ERROR`, `PARSE_ERROR`, `IDENTITY_FAIL` per pair-day incl. `INTERRUPTED`/`RATE_LIMITED`/`HTTP_ERROR`
+  identity requests, `INVALID_BOOK` incl. update id below the pair's last valid one); flags on valid books
+  only (`SLOW`, `CLOCK_SKEW` vs the `/time` request's own wall midpoint, `TIME_UNAVAILABLE`, `CLOCK_JUMP`,
+  `UNPAIRED` second pass); costs at $100/$500/$1,500; latency, skew and `X-MBX-USED-WEIGHT-1M` kept.
+- `decide.py` (§6): observed and conservative-sensitivity series (+inf for every non-cost outcome),
+  nearest-rank quantiles, coverage (overall and per UTC weekday, exact denominators), decision table at
+  $500 in order (INDETERMINATE / FAIL > 46 bp / PASS <= 11 bp both series / INDETERMINATE / INCONCLUSIVE).
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
 
