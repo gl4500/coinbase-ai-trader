@@ -633,7 +633,15 @@ _CORRUPT: dict[str, object] = {
     "wrong_slot": {"slot": 7},
     "wrong_name": {"name": "depth_BTCUSD"},
     "bool_mono": {"claimed_mono_ns": True},
+    "no_mono_start": {"mono_start_ns": None},
+    "str_mono_end": {"mono_end_ns": "5"},
+    "int_wall_start": {"wall_start_utc": 5},
+    "bad_body_sha": {"body_sha256": "0" * 64},
+    "exception_on_response": {"exception": {"class": "X", "message": "", "traceback": ""}},
+    "wrong_type": {"type": "slot"},
+    "wrong_url": {"url": "https://api.binance.us/api/v3/depth"},
 }
+_DROP = {"no_mono_start"}  # these overrides delete the field instead of setting None
 _RESPONSE_CASES = [
     "truncated",
     "null",
@@ -641,6 +649,13 @@ _RESPONSE_CASES = [
     "bad_headers",
     "bad_header_pair",
     "bool_status",
+    "no_mono_start",
+    "str_mono_end",
+    "int_wall_start",
+    "bad_body_sha",
+    "exception_on_response",
+    "wrong_type",
+    "wrong_url",
 ]
 _CLAIM_CASES = ["truncated", "null", "missing_keys", "wrong_slot", "wrong_name", "bool_mono"]
 
@@ -660,6 +675,9 @@ def _corrupt(env: dict, rel: str, kind: str) -> bytes:
     if isinstance(change, dict):
         doc = json.loads(path.read_bytes())
         doc.update(change)
+        if kind in _DROP:
+            for key in change:
+                del doc[key]
         data = json.dumps(doc).encode()
     else:
         assert isinstance(change, bytes)
@@ -726,3 +744,122 @@ def test_corrupt_identity_claim_found_while_collecting_aborts_without_sends(env:
     _fire(env, 1)
     assert len(env["t"].sent) == sent
     assert _state(env).abort == "ABORTED_EVIDENCE"
+
+
+def test_codex_r7_depth_record_missing_timing_aborts_before_the_next_slot(env: dict) -> None:
+    _fire(env, 0)
+    env["t"].replies["depth_ETHUSD"] = "crash_after_send"
+    with pytest.raises(Crash):
+        _fire(env, 1)
+    env["t"].replies["depth_ETHUSD"] = _ok(_depth())
+    path = env["run"] / "responses" / "1" / "depth_BTCUSD.json"
+    doc = json.loads(path.read_bytes())
+    del doc["mono_start_ns"]
+    path.write_bytes(json.dumps(doc).encode())
+    sent = len(env["t"].sent)
+    _fire(env, 2)
+    assert len(env["t"].sent) == sent
+    assert _state(env).abort == "ABORTED_EVIDENCE"
+
+
+# --- the full request-record schema shared by recovery and the verifier (Codex R7) -------------
+
+
+def _issued(env: dict) -> dict:
+    _fire(env, 0)
+    return _records(env, 0)["depth_BTCUSD"]
+
+
+def _exception_record(env: dict) -> dict:
+    env["t"].replies["time"] = OSError("reset")
+    _fire(env, 0)
+    return _records(env, 0)["time"]
+
+
+_DEL = object()
+_ISSUED_BREAKS = {
+    "type": "slot",
+    "name": "depth_XRPUSD",
+    "scheduled_utc": "yesterday",
+    "url": "https://api.binance.us/api/v3/time",
+    "request_status": "DONE",
+    "wall_start_utc": 5,
+    "wall_end_utc": "later",
+    "mono_start_ns": "1",
+    "mono_end_ns": True,
+    "http_status": "200",
+    "headers": [["a", 1]],
+    "body_b64": "!!",
+    "body_sha256": "0" * 64,
+    "exception": "boom",
+    "extra": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "field", list(_ISSUED_BREAKS) + [f"-{k}" for k in _ISSUED_BREAKS if k != "extra"]
+)
+def test_schema_rejects_any_single_broken_field_of_an_issued_record(env: dict, field: str) -> None:
+    r = _issued(env)
+    assert runner.request_record_ok(r)
+    if field.startswith("-"):
+        del r[field[1:]]
+    else:
+        r[field] = _ISSUED_BREAKS[field]
+    assert not runner.request_record_ok(r)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"http_status": 500},
+        {"exception": None},
+        {"exception": {"class": "X"}},
+        {"exception": {"class": 1, "message": "", "traceback": ""}},
+    ],
+)
+def test_schema_exception_record_needs_no_status_and_a_full_exception(
+    env: dict, change: dict
+) -> None:
+    r = _exception_record(env)
+    assert runner.request_record_ok(r)
+    r.update(change)
+    assert not runner.request_record_ok(r)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"claimed_wall_utc": 1}, {"claimed_mono_ns": "1"}, {"url": "x"}, {"extra": 1}],
+)
+def test_schema_interrupted_record(change: dict) -> None:
+    r = {
+        "type": "request",
+        "name": "time",
+        "scheduled_utc": SLOTS[0].isoformat(),
+        "request_status": "INTERRUPTED_UNKNOWN",
+        "url": runner.URLS["time"],
+        "claimed_wall_utc": SLOTS[0].isoformat(),
+        "claimed_mono_ns": 1,
+    }
+    assert runner.request_record_ok(r)
+    r.update(change)
+    assert not runner.request_record_ok(r)
+
+
+@pytest.mark.parametrize("change", [{"reason": 1}, {"url": runner.URLS["time"]}])
+def test_schema_not_requested_record(change: dict) -> None:
+    r = {
+        "type": "request",
+        "name": "time",
+        "scheduled_utc": SLOTS[0].isoformat(),
+        "request_status": "NOT_REQUESTED",
+        "reason": "INTERRUPTED",
+    }
+    assert runner.request_record_ok(r)
+    r.update(change)
+    assert not runner.request_record_ok(r)
+
+
+def test_schema_rejects_a_non_record() -> None:
+    assert not runner.request_record_ok(None)
+    assert not runner.request_record_ok([])

@@ -100,13 +100,36 @@ _CLAIM_FIELDS = {
     "claimed_wall_utc": str,
     "claimed_mono_ns": int,
 }
-_RESPONSE_FIELDS = {
-    "name": str,
-    "request_status": str,
-    "wall_end_utc": str,
-    "headers": list,
-    "body_b64": str,
-}
+_ISSUED_KEYS = frozenset(
+    {
+        "type",
+        "name",
+        "scheduled_utc",
+        "url",
+        "request_status",
+        "wall_start_utc",
+        "wall_end_utc",
+        "mono_start_ns",
+        "mono_end_ns",
+        "http_status",
+        "headers",
+        "body_b64",
+        "body_sha256",
+        "exception",
+    }
+)
+_INTERRUPTED_KEYS = frozenset(
+    {
+        "type",
+        "name",
+        "scheduled_utc",
+        "request_status",
+        "url",
+        "claimed_wall_utc",
+        "claimed_mono_ns",
+    }
+)
+_NOT_REQUESTED_KEYS = frozenset({"type", "name", "scheduled_utc", "request_status", "reason"})
 
 
 @dataclass(frozen=True)
@@ -606,23 +629,81 @@ def _read_claim(path: Path, slot: Optional[int], name: str) -> dict:
 
 
 def _read_response(path: Path, name: str) -> dict:
-    """A request record with the fields recovery reads, typed and consistent; else CorruptEvidence."""
-    record = _read_record(path, _RESPONSE_FIELDS)
-    status = record.get("http_status")
-    has_status = isinstance(status, int) and not isinstance(status, bool)
-    ok = (
-        record["name"] == name
-        and (
-            (record["request_status"] == RESPONSE and has_status)
-            or (record["request_status"] == EXCEPTION and status is None)
-        )
-        and _is_iso(record["wall_end_utc"])
-        and all(_is_header(h) for h in record["headers"])
-        and _is_b64(record["body_b64"])
-    )
-    if not ok:
+    """An issued request record for ``name`` that passes the full schema; else CorruptEvidence."""
+    record = _read_record(path, {})
+    if (
+        record.get("name") != name
+        or record.get("request_status") not in (RESPONSE, EXCEPTION)
+        or not request_record_ok(record)
+    ):
         raise CorruptEvidence(path)
     return record
+
+
+def request_record_ok(r: object) -> bool:
+    """The complete schema of one request record, as written by ``_send``, ``_interrupted`` or
+    ``_not_requested``: exact keys, types, the fixed URL for its name, ISO times, integer
+    monotonic times, header pairs, strict base64 body matching its SHA-256 (Codex R7).
+
+    Every field classification and the report read is covered, so a record that passes can be
+    analysed. Used by recovery and, independently, by the verifier.
+    """
+    if not isinstance(r, dict) or r.get("type") != "request" or r.get("name") not in URLS:
+        return False
+    if not _is_str_iso(r.get("scheduled_utc")):
+        return False
+    status = r.get("request_status")
+    if status == NOT_REQUESTED:
+        return r.keys() == _NOT_REQUESTED_KEYS and isinstance(r["reason"], str)
+    if r.get("url") != URLS[r["name"]]:
+        return False
+    if status == INTERRUPTED_UNKNOWN:
+        return (
+            r.keys() == _INTERRUPTED_KEYS
+            and _is_str_iso(r["claimed_wall_utc"])
+            and _is_int(r["claimed_mono_ns"])
+        )
+    if status not in (RESPONSE, EXCEPTION) or r.keys() != _ISSUED_KEYS:
+        return False
+    return (
+        _is_str_iso(r["wall_start_utc"])
+        and _is_str_iso(r["wall_end_utc"])
+        and _is_int(r["mono_start_ns"])
+        and _is_int(r["mono_end_ns"])
+        and isinstance(r["headers"], list)
+        and all(_is_header(h) for h in r["headers"])
+        and _body_ok(r["body_b64"], r["body_sha256"])
+        and (
+            (status == RESPONSE and _is_int(r["http_status"]) and r["exception"] is None)
+            or (status == EXCEPTION and r["http_status"] is None and _exception_ok(r["exception"]))
+        )
+    )
+
+
+def _is_int(value: object) -> bool:
+    """A JSON integer (not a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_str_iso(value: object) -> bool:
+    """A string that parses as an ISO-8601 datetime."""
+    return isinstance(value, str) and _is_iso(value)
+
+
+def _body_ok(body_b64: object, body_sha256: object) -> bool:
+    """Strict base64 whose decoded bytes hash to ``body_sha256``."""
+    if not (isinstance(body_b64, str) and isinstance(body_sha256, str) and _is_b64(body_b64)):
+        return False
+    return hashlib.sha256(base64.b64decode(body_b64)).hexdigest() == body_sha256
+
+
+def _exception_ok(exc: object) -> bool:
+    """An exception record: class, message and traceback strings."""
+    return (
+        isinstance(exc, dict)
+        and exc.keys() == {"class", "message", "traceback"}
+        and all(isinstance(v, str) for v in exc.values())
+    )
 
 
 def _read_record(path: Path, fields: dict[str, type]) -> dict:

@@ -25,11 +25,13 @@ from tools.book_sample.ledger import (
     FILE_STATUSES,
     NO_FILE_STATUSES,
     NON_EVIDENCE,
+    RECOVERY_DIR,
     REMNANT_SUFFIX,
     RUN_MANIFEST,
     sha256_file,
     slot_rel,
 )
+from tools.book_sample.runner import request_record_ok
 
 _ISSUED = ("RESPONSE", "EXCEPTION")
 FINAL_MANIFEST = "manifests/MANIFEST_FINAL.json"
@@ -65,6 +67,7 @@ def verify(run_dir: Path, record_path: Path) -> list[str]:
     problems += _guarded("start record", _start_record, run_dir, record_path, run)
     problems += _guarded("voids", _voids, run_dir, run)
     problems += _guarded("terminal status", _terminal, run_dir, run)
+    problems += _guarded("recovery remnants", _remnants, run_dir)
     record = _load_json(record_path)
     slots = record.get("slots", []) if isinstance(record, dict) else []
     days = sorted({str(x)[:10] for x in slots})
@@ -186,6 +189,29 @@ def _voids(run_dir: Path, run: dict) -> list[str]:
     return problems
 
 
+def _remnants(run_dir: Path) -> list[str]:
+    """Every recovery remnant the run log names is present with its logged hash, and every file in
+    ``recovery/`` was logged; every redundant temp's committed file holds the logged bytes (R8)."""
+    log = run_dir / "run_log.jsonl"
+    events = [json.loads(x) for x in log.read_bytes().splitlines()] if log.is_file() else []
+    quarantined = {e["to"]: e["sha256"] for e in events if e.get("event") == "TMP_QUARANTINED"}
+    present = {
+        f"{RECOVERY_DIR}/{p.name}": sha256_file(p)
+        for p in sorted((run_dir / RECOVERY_DIR).glob("*"))
+        if p.is_file()
+    }
+    problems = []
+    if present != quarantined:
+        problems.append("recovery remnants differ from the quarantine events in the run log")
+    for e in events:
+        if e.get("event") != "TMP_REDUNDANT":
+            continue
+        target = run_dir / e["path"].removesuffix(".tmp")
+        if not target.is_file() or sha256_file(target) != e["sha256"]:
+            problems.append(f"redundant temp {e['path']}: committed file differs from its remnant")
+    return problems
+
+
 def _void_rels(run: dict) -> list[str]:
     return [rel for rel in run.get("run_files", {}) if rel.startswith(f"{VOID_DIR}/")]
 
@@ -270,6 +296,10 @@ def _entry(run_dir: Path, ledger_rel: str, files: dict, e: dict) -> list[str]:
         return []  # reported by _decoding
     if not isinstance(head, dict) or not all(isinstance(r, dict) for r in [*identity, *records]):
         return [f"{where}: malformed slot or identity records"]
+    if not all(request_record_ok(r) for r in [*identity, *records]) or any(
+        r["scheduled_utc"] != head.get("scheduled_utc") for r in records
+    ):
+        return [f"{where}: malformed request record"]
     problems = []
     complete = all(r.get("request_status") in _ISSUED for r in records)
     if (status == FILE_COMPLETE) != complete:

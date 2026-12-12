@@ -376,8 +376,15 @@ def test_wrong_shape_slot_record_is_a_problem_not_a_crash(done: dict) -> None:
 
 
 @pytest.fixture
-def remnant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+def remnant(torn: dict) -> dict:
     """A sealed run whose slot-1 time response was torn before its link (Codex R5)."""
+    _seal(torn)
+    return torn
+
+
+@pytest.fixture
+def torn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """An unsealed run whose slot-1 time response was torn and then quarantined."""
     from tests.test_book_sample_runner import Crash
     from tools.book_sample import durable
 
@@ -396,7 +403,6 @@ def remnant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         _fire(env, 1)
     monkeypatch.undo()
     _fire(env, 3)
-    _seal(env)
     return env
 
 
@@ -455,3 +461,98 @@ def test_a_partial_remnant_is_kept_raw_and_still_verifies(tmp_path: Path) -> Non
     kept = [p.read_bytes() for p in (env["run"] / "recovery").iterdir()]
     assert kept == [b'{"par']
     assert _check(env) == []
+
+
+def _rehash(env: dict) -> None:
+    """Re-hash ledger entries, daily manifests and the run manifest after an edit, so only a
+    semantic check can catch it."""
+    import hashlib
+
+    run = env["run"]
+
+    def sha(rel: str) -> str:
+        return hashlib.sha256((run / rel).read_bytes()).hexdigest()
+
+    rp = run / "manifests" / "MANIFEST_RUN.json"
+    r = json.loads(rp.read_bytes())
+    for mrel in r["daily_manifests"]:
+        m = json.loads((run / mrel).read_bytes())
+        lrel = f"ledger/ledger_{m['day']}.json"
+        ledger = json.loads((run / lrel).read_bytes())
+        for e in ledger["slots"]:
+            if e.get("file"):
+                e["sha256"] = sha(e["file"])
+        (run / lrel).write_bytes(json.dumps(ledger, sort_keys=True).encode())
+        m["files"] = {rel: sha(rel) for rel in m["files"]}
+        (run / mrel).write_bytes(json.dumps(m, sort_keys=True).encode())
+        r["daily_manifests"][mrel] = sha(mrel)
+    r["run_files"] = {rel: sha(rel) for rel in r["run_files"]}
+    rp.write_bytes(json.dumps(r, sort_keys=True).encode())
+
+
+def _edit_slot_record(env: dict, slot: int, name: str, fn: Callable[[dict], object]) -> None:
+    """Apply ``fn`` to one request record in the slot file and its response file alike."""
+    path = env["run"] / "slots" / f"slot_{slot:04d}.jsonl.gz"
+    docs = [json.loads(x) for x in gzip.decompress(path.read_bytes()).splitlines()]
+    for d in docs[1:]:
+        if d["name"] == name:
+            fn(d)
+            (env["run"] / "responses" / str(slot) / f"{name}.json").write_bytes(
+                json.dumps(d, sort_keys=True).encode()
+            )
+    lines = b"".join(json.dumps(d, sort_keys=True).encode() + b"\n" for d in docs)
+    path.write_bytes(gzip.compress(lines, mtime=0))
+
+
+def test_rehash_helper_keeps_a_clean_run_clean(done: dict) -> None:
+    _edit_slot_record(done, 1, "time", lambda d: None)
+    _rehash(done)
+    assert _check(done) == []
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        lambda d: d.pop("mono_start_ns"),
+        lambda d: d.update(mono_end_ns="5"),
+        lambda d: d.update(wall_start_utc=5),
+        lambda d: d.update(body_sha256="0" * 64),
+        lambda d: d.update(headers=[["a"]]),
+    ],
+    ids=["no_mono_start", "str_mono_end", "int_wall_start", "bad_body_sha", "bad_header"],
+)
+def test_matching_malformed_record_and_response_fail_verification(
+    done: dict, fn: Callable[[dict], object]
+) -> None:
+    _edit_slot_record(done, 1, "depth_BTCUSD", fn)
+    _rehash(done)
+    assert _has(_check(done), "malformed request record")
+
+
+@pytest.mark.parametrize("tamper", ["delete", "edit"])
+def test_remnant_lost_or_edited_before_the_seal_fails(torn: dict, tamper: str) -> None:
+    path = next((torn["run"] / "recovery").iterdir())
+    if tamper == "delete":
+        path.unlink()
+    else:
+        path.write_bytes(b"x")
+    _seal(torn)
+    assert _has(_check(torn), "remnant")
+
+
+def test_remnant_without_a_quarantine_event_fails(remnant: dict) -> None:
+    extra = remnant["run"] / "recovery" / ("planted." + "0" * 64 + ".remnant")
+    extra.write_bytes(b"x")
+    _rehash_run_files(remnant)
+    assert _has(_check(remnant), "remnant")
+
+
+def _rehash_run_files(env: dict) -> None:
+    """List every file under recovery/ in the run manifest with its current hash."""
+    import hashlib
+
+    rp = env["run"] / "manifests" / "MANIFEST_RUN.json"
+    r = json.loads(rp.read_bytes())
+    for p in (env["run"] / "recovery").iterdir():
+        r["run_files"][f"recovery/{p.name}"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    rp.write_bytes(json.dumps(r, sort_keys=True).encode())

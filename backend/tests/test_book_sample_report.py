@@ -365,3 +365,15 @@ def test_corrupt_pending_response_run_is_sealed_and_reported_indeterminate(env: 
     assert r["decision"] == "INDETERMINATE"
     assert "run aborted: ABORTED_EVIDENCE" in r["reasons"]
     assert (env["run"] / "responses" / "1" / "time.json").read_bytes() == b"{"
+
+
+def test_record_missing_timing_gives_an_indeterminate_report(env: dict) -> None:
+    from tests.test_book_sample_verify import _edit_slot_record, _rehash
+
+    _sealed(env)
+    _edit_slot_record(env, 1, "depth_BTCUSD", lambda d: d.pop("mono_start_ns"))
+    _rehash(env)
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "pairs" not in r

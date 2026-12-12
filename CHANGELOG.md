@@ -88,6 +88,13 @@ Format: reverse-chronological by session date.
   a committed record, so the request stays `INTERRUPTED_UNKNOWN` and is not re-sent), and only a temp
   whose committed file holds identical bytes is removed (`TMP_REDUNDANT`); R6 every signature in the
   package and its tests is fully annotated.
+- Codex re-review fixes (PR #136 at 1161703, R7-R8): R7 one complete request-record schema
+  (`runner.request_record_ok`: exact keys per status, fixed URL per name, ISO wall times, integer
+  monotonic times, header pairs, strict base64 body matching its SHA-256, exception shape) is checked by
+  recovery before a slot is finalised (else ABORTED_EVIDENCE, no sends) and independently by the verifier
+  on every sealed slot and identity record, so a record classification cannot read never verifies; R8 the
+  verifier reconciles the run log's `TMP_QUARANTINED` events with the files in `recovery/` both ways (a
+  remnant lost or edited before or after the seal fails) and checks each `TMP_REDUNDANT` committed file.
 - Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.
