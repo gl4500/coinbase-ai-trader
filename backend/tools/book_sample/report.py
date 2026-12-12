@@ -59,6 +59,10 @@ class NotSealed(Exception):
     """The run has no run manifest; it cannot be analysed."""
 
 
+# A malformed but verified record raises one of these in classification or statistics.
+_ANALYSIS_ERRORS = (ArithmeticError, AttributeError, IndexError, KeyError, TypeError, ValueError)
+
+
 def run_analysis(
     run_dir: Path, record_path: Path, zero: ZeroSemantics, taker_fee_bp: Decimal
 ) -> Path:
@@ -73,9 +77,7 @@ def run_analysis(
         raise NotSealed(str(run_dir))
     problems = verify(run_dir, record_path)
     terminal = _terminal(run_dir / RUN_MANIFEST)
-    obs = [] if problems else classify_run(run_dir, record_path, zero)
-    decision = decide(obs, verified=not problems, terminal_status=terminal)
-    report = build_report(obs, decision, problems, terminal, taker_fee_bp)
+    report, decision = _analysis(run_dir, record_path, zero, problems, terminal, taker_fee_bp)
     _publish(run_dir, REPORT_JSON, _json(report))
     _publish(run_dir, REPORT_MD, render_markdown(report).encode())
     final = {
@@ -86,6 +88,27 @@ def run_analysis(
     }
     _publish(run_dir, FINAL_MANIFEST, _json(final))
     return run_dir / FINAL_MANIFEST
+
+
+def _analysis(
+    run_dir: Path,
+    record_path: Path,
+    zero: ZeroSemantics,
+    problems: list[str],
+    terminal: str,
+    taker_fee_bp: Decimal,
+) -> tuple[dict, Decision]:
+    """The report and decision. Classification runs only on verified evidence; if it, the decision
+    or the statistics still fail on that evidence, the run is INDETERMINATE with no statistics."""
+    if not problems:
+        try:
+            obs = classify_run(run_dir, record_path, zero)
+            decision = decide(obs, verified=True, terminal_status=terminal)
+            return build_report(obs, decision, [], terminal, taker_fee_bp), decision
+        except _ANALYSIS_ERRORS as exc:
+            problems = [f"analysis failed on verified evidence: {type(exc).__name__}"]
+    decision = decide([], verified=False, terminal_status=terminal)
+    return build_report([], decision, problems, terminal, taker_fee_bp), decision
 
 
 def _terminal(path: Path) -> str:

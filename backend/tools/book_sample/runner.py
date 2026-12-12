@@ -79,6 +79,8 @@ ABORTED_BAN = "ABORTED_BAN"
 ABORTED_RATE = "ABORTED_RATE"
 ABORTED_RATE_UNSPECIFIED = "ABORTED_RATE_UNSPECIFIED"
 MAX_DAILY_429 = 3
+# Replaced in place (atomic_replace), so a temp copy of it is history, never a redundant name.
+MUTABLE_FILES = ("state.json",)
 RECOVERY_DIR = ledger.RECOVERY_DIR
 REMNANT_SUFFIX = ledger.REMNANT_SUFFIX
 _NO_FILE_FINAL = (admission.LATE, admission.SKIPPED_COOLDOWN, admission.AFTER_ABORT)
@@ -424,7 +426,7 @@ def _quarantine_torn(run_dir: Path, clock: Clock) -> None:
         rel = tmp.relative_to(run_dir).as_posix()
         sha = hashlib.sha256(data).hexdigest()
         target = tmp.with_name(tmp.name[: -len(durable.TMP_SUFFIX)])
-        if target.is_file() and target.read_bytes() == data:
+        if rel not in _mutable_temps() and target.is_file() and target.read_bytes() == data:
             _log(run_dir, clock, "TMP_REDUNDANT", path=rel, sha256=sha)
             tmp.unlink()
             continue
@@ -623,7 +625,11 @@ def _dir_slot(claim_path: Path) -> Optional[int]:
 def _read_claim(path: Path, slot: Optional[int], name: str) -> dict:
     """A claim with every field typed, for this slot and request; else CorruptEvidence."""
     claim = _read_record(path, _CLAIM_FIELDS)
-    if (claim["slot"], claim["name"]) != (slot, name) or not _is_iso(claim["scheduled_utc"]):
+    if (
+        (claim["slot"], claim["name"]) != (slot, name)
+        or not _is_iso(claim["scheduled_utc"])
+        or not _is_iso(claim["claimed_wall_utc"])
+    ):
         raise CorruptEvidence(path)
     return claim
 
@@ -720,12 +726,15 @@ def _read_record(path: Path, fields: dict[str, type]) -> dict:
 
 
 def _is_iso(text: str) -> bool:
-    """Whether ``text`` parses as an ISO-8601 datetime."""
+    """Whether ``text`` is an ISO-8601 datetime carrying a zero UTC offset (Codex R9).
+
+    A naive, date-only or other-offset value is corrupt evidence; no offset is ever attached.
+    """
     try:
-        datetime.fromisoformat(text)
+        value = datetime.fromisoformat(text)
     except ValueError:
         return False
-    return True
+    return value.utcoffset() == timedelta(0)
 
 
 def _is_header(h: object) -> bool:
@@ -759,6 +768,11 @@ def _log(
         fh.write(line.encode() + b"\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def _mutable_temps() -> tuple[str, ...]:
+    """Temp names of the files that are replaced in place."""
+    return tuple(name + durable.TMP_SUFFIX for name in MUTABLE_FILES)
 
 
 def _rel(run_dir: Path, path: Path) -> str:

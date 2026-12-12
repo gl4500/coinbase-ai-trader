@@ -95,6 +95,12 @@ Format: reverse-chronological by session date.
   on every sealed slot and identity record, so a record classification cannot read never verifies; R8 the
   verifier reconciles the run log's `TMP_QUARANTINED` events with the files in `recovery/` both ways (a
   remnant lost or edited before or after the seal fails) and checks each `TMP_REDUNDANT` committed file.
+- Codex re-review fixes (PR #136 at da74b4d, R9-R10): R9 every wall, scheduled and claim time must be
+  ISO-8601 with a zero UTC offset (naive, date-only or other-offset values are corrupt evidence, never
+  repaired) on the recovery and verifier paths, and `run_analysis` turns any classification or statistics
+  error on verified evidence into a statistics-free INDETERMINATE (`analysis failed on verified evidence`);
+  R10 a temp copy of the in-place-replaced `state.json` is always quarantined, never `TMP_REDUNDANT`, so
+  later legitimate state updates cannot fail verification.
 - Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.

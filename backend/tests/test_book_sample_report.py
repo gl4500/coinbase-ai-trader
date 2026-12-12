@@ -377,3 +377,36 @@ def test_record_missing_timing_gives_an_indeterminate_report(env: dict) -> None:
     r = _report(env)
     assert r["decision"] == "INDETERMINATE"
     assert "pairs" not in r
+
+
+def test_record_with_a_naive_wall_time_gives_an_indeterminate_report(env: dict) -> None:
+    from tests.test_book_sample_verify import _edit_slot_record, _naive, _rehash
+
+    _sealed(env)
+    _edit_slot_record(
+        env, 1, "depth_BTCUSD", lambda d: d.update(wall_start_utc=_naive(d["wall_start_utc"]))
+    )
+    _rehash(env)
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "pairs" not in r
+
+
+@pytest.mark.parametrize("where", ["classify_run", "_pair"])
+def test_analysis_error_on_verified_evidence_gives_indeterminate_not_a_crash(
+    env: dict, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    from tools.book_sample import report as report_mod
+
+    _sealed(env)
+
+    def broken(*a: object, **k: object) -> None:
+        raise TypeError("can't subtract offset-naive and offset-aware datetimes")
+
+    monkeypatch.setattr(report_mod, where, broken)
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "pairs" not in r
+    assert r["verification_problems"] == ["analysis failed on verified evidence: TypeError"]

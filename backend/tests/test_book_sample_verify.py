@@ -556,3 +556,45 @@ def _rehash_run_files(env: dict) -> None:
     for p in (env["run"] / "recovery").iterdir():
         r["run_files"][f"recovery/{p.name}"] = hashlib.sha256(p.read_bytes()).hexdigest()
     rp.write_bytes(json.dumps(r, sort_keys=True).encode())
+
+
+def _naive(text: str) -> str:
+    from datetime import datetime
+
+    return datetime.fromisoformat(text).replace(tzinfo=None).isoformat()
+
+
+@pytest.mark.parametrize("name", ["time", "depth_BTCUSD"])
+@pytest.mark.parametrize("field", ["wall_start_utc", "wall_end_utc", "scheduled_utc"])
+def test_sealed_record_with_a_naive_time_fails_verification(
+    done: dict, name: str, field: str
+) -> None:
+    _edit_slot_record(done, 1, name, lambda d: d.update({field: _naive(d[field])}))
+    _rehash(done)
+    assert _has(_check(done), "malformed request record")
+
+
+def test_sealed_identity_record_with_a_naive_time_fails_verification(done: dict) -> None:
+    run = done["run"]
+    path = next((run / "identity").glob("*.jsonl.gz"))
+    docs = [json.loads(x) for x in gzip.decompress(path.read_bytes()).splitlines()]
+    docs[1]["wall_start_utc"] = _naive(docs[1]["wall_start_utc"])
+    slot = docs[0]["slot"]
+    (run / "responses" / str(slot) / "exchangeInfo.json").write_bytes(
+        json.dumps(docs[1], sort_keys=True).encode()
+    )
+    lines = b"".join(json.dumps(d, sort_keys=True).encode() + b"\n" for d in docs)
+    path.write_bytes(gzip.compress(lines, mtime=0))
+    _rehash(done)
+    assert _has(_check(done), "malformed request record")
+
+
+def test_state_temp_then_normal_firings_day_close_and_seal_verifies(tmp_path: Path) -> None:
+    rec, _ = _write_record(tmp_path, "A", AUTH)
+    env = _env(tmp_path, rec)
+    _fire(env, 0)
+    (env["run"] / "state.json.tmp").write_bytes((env["run"] / "state.json").read_bytes())
+    _fire(env, 1)
+    _fire(env, 3, offset=61)
+    _seal(env)
+    assert _check(env) == []

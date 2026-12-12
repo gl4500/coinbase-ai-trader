@@ -863,3 +863,62 @@ def test_schema_not_requested_record(change: dict) -> None:
 def test_schema_rejects_a_non_record() -> None:
     assert not runner.request_record_ok(None)
     assert not runner.request_record_ok([])
+
+
+# --- timestamps must carry a UTC offset (Codex R9) ---------------------------------------------
+
+
+def _naive(text: str) -> str:
+    """The same clock value with its UTC offset removed."""
+    return datetime.fromisoformat(text).replace(tzinfo=None).isoformat()
+
+
+@pytest.mark.parametrize("name", ["exchangeInfo", "time", "depth_BTCUSD"])
+@pytest.mark.parametrize("field", ["wall_start_utc", "wall_end_utc", "scheduled_utc"])
+@pytest.mark.parametrize("form", ["naive", "date_only", "offset"])
+def test_pending_record_with_a_non_utc_time_aborts_without_sends(
+    env: dict, name: str, field: str, form: str
+) -> None:
+    env["t"].replies["depth_ETHUSD"] = "crash_after_send"
+    with pytest.raises(Crash):
+        _fire(env, 0)
+    env["t"].replies["depth_ETHUSD"] = _ok(_depth())
+    path = env["run"] / "responses" / "0" / f"{name}.json"
+    doc = json.loads(path.read_bytes())
+    value = datetime.fromisoformat(doc[field])
+    doc[field] = {
+        "naive": _naive(doc[field]),
+        "date_only": value.date().isoformat(),
+        "offset": value.astimezone(timezone(timedelta(hours=5))).isoformat(),
+    }[form]
+    path.write_bytes(json.dumps(doc).encode())
+    sent = len(env["t"].sent)
+    _fire(env, 1)
+    assert len(env["t"].sent) == sent
+    assert _state(env).abort == "ABORTED_EVIDENCE"
+
+
+@pytest.mark.parametrize("field", ["scheduled_utc", "claimed_wall_utc"])
+def test_pending_claim_with_a_naive_time_aborts_without_sends(env: dict, field: str) -> None:
+    _crash_slot_1(env)
+    path = env["run"] / "claims" / "1" / "depth_BTCUSD.json"
+    doc = json.loads(path.read_bytes())
+    doc[field] = _naive(doc[field])
+    path.write_bytes(json.dumps(doc).encode())
+    sent = len(env["t"].sent)
+    _fire(env, 2)
+    assert len(env["t"].sent) == sent
+    assert _state(env).abort == "ABORTED_EVIDENCE"
+
+
+# --- a temp copy of the mutable state file is never a redundant name (Codex R10) ---------------
+
+
+def test_state_temp_identical_to_state_is_quarantined_not_redundant(env: dict) -> None:
+    _fire(env, 0)
+    state = env["run"] / "state.json"
+    (env["run"] / "state.json.tmp").write_bytes(state.read_bytes())
+    _fire(env, 1)
+    log = [json.loads(x) for x in (env["run"] / "run_log.jsonl").read_text().splitlines()]
+    assert not [e for e in log if e["event"] == "TMP_REDUNDANT"]
+    assert [e["path"] for e in _quarantined(env)] == ["state.json.tmp"]
