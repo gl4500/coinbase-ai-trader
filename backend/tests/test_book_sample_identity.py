@@ -3,16 +3,22 @@
 import copy
 import json
 from decimal import Decimal as D
+from typing import Callable
 
 import pytest
 
 from tools.book_sample.cost import FILTER_UNRESOLVED, LotFilter, effective_filters
-from tools.book_sample.identity import IDENTITY_FAIL, ZeroSemantics, check_identity
+from tools.book_sample.identity import (
+    IDENTITY_FAIL,
+    PairIdentity,
+    ZeroSemantics,
+    check_identity,
+)
 
 ALL_ZERO_OK = ZeroSemantics(lot_max=True, lot_step=True, market_max=True, market_step=True)
 
 
-def _symbol(sym, base, **over):
+def _symbol(sym: str, base: str, **over: object) -> dict:
     s = {
         "symbol": sym,
         "status": "TRADING",
@@ -41,19 +47,19 @@ def _symbol(sym, base, **over):
     return s
 
 
-def _info(*symbols):
+def _info(*symbols: dict) -> dict:
     return {"symbols": list(symbols or (_symbol("BTCUSD", "BTC"), _symbol("ETHUSD", "ETH")))}
 
 
-def _check(doc, zero=ALL_ZERO_OK):
+def _check(doc: dict, zero: ZeroSemantics = ALL_ZERO_OK) -> dict[str, PairIdentity]:
     return check_identity(json.dumps(doc).encode(), zero)
 
 
-def _filters(doc, sym=0):
+def _filters(doc: dict, sym: int = 0) -> list[dict]:
     return doc["symbols"][sym]["filters"]
 
 
-def test_valid_identity_records_filters():
+def test_valid_identity_records_filters() -> None:
     out = _check(_info())
     btc = out["BTCUSD"]
     assert btc.status == "OK"
@@ -65,7 +71,7 @@ def test_valid_identity_records_filters():
     assert out["ETHUSD"].status == "OK"
 
 
-def test_missing_symbol_fails_that_pair_only():
+def test_missing_symbol_fails_that_pair_only() -> None:
     out = _check(_info(_symbol("BTCUSD", "BTC")))
     assert out["BTCUSD"].status == "OK"
     assert out["ETHUSD"].status == IDENTITY_FAIL
@@ -75,14 +81,14 @@ def test_missing_symbol_fails_that_pair_only():
     "over",
     [{"status": "BREAK"}, {"baseAsset": "ETH"}, {"quoteAsset": "USDT"}],
 )
-def test_status_and_assets(over):
+def test_status_and_assets(over: dict) -> None:
     assert (
         _check(_info(_symbol("BTCUSD", "BTC", **over), _symbol("ETHUSD", "ETH")))["BTCUSD"].status
         == IDENTITY_FAIL
     )
 
 
-def _mutated(fn):
+def _mutated(fn: Callable[[list[dict]], object]) -> str:
     doc = _info()
     fn(_filters(doc))
     return _check(doc)["BTCUSD"].status
@@ -107,11 +113,11 @@ def _mutated(fn):
         lambda f: f[3].update(avgPriceMins=5.0),
     ],
 )
-def test_identity_failures(fn):
+def test_identity_failures(fn: Callable[[list[dict]], object]) -> None:
     assert _mutated(fn) == IDENTITY_FAIL
 
 
-def test_market_lot_absent_and_no_notional_are_valid_and_recorded():
+def test_market_lot_absent_and_no_notional_are_valid_and_recorded() -> None:
     doc = _info()
     del _filters(doc)[2:]
     btc = _check(doc)["BTCUSD"]
@@ -120,16 +126,16 @@ def test_market_lot_absent_and_no_notional_are_valid_and_recorded():
     assert btc.notional_filters == []
 
 
-def test_missing_apply_flag_is_not_an_identity_failure():
+def test_missing_apply_flag_is_not_an_identity_failure() -> None:
     assert _mutated(lambda f: f[3].pop("applyMaxToMarket")) == "OK"
 
 
-def test_unparseable_body_fails_both_pairs():
+def test_unparseable_body_fails_both_pairs() -> None:
     out = check_identity(b"nope", ALL_ZERO_OK)
     assert out["BTCUSD"].status == out["ETHUSD"].status == IDENTITY_FAIL
 
 
-def test_zero_semantics_are_per_filter_and_per_field():
+def test_zero_semantics_are_per_filter_and_per_field() -> None:
     # MARKET_LOT_SIZE stepSize is 0 in the fixture; only market_step governs it.
     doc = _info()
     zero = ZeroSemantics(lot_max=True, lot_step=True, market_max=True, market_step=False)
@@ -141,7 +147,7 @@ def test_zero_semantics_are_per_filter_and_per_field():
     assert (f.status, f.step, f.max_qty) == ("OK", D("0.00001"), D("100"))
 
 
-def test_input_not_mutated():
+def test_input_not_mutated() -> None:
     doc = _info()
     before = copy.deepcopy(doc)
     _check(doc)

@@ -30,7 +30,10 @@ FILE_STATUSES = (FILE_COMPLETE, FILE_PARTIAL)
 NO_FILE_STATUSES = ("LATE", "SKIPPED_COOLDOWN", AFTER_ABORT, MISSED)
 COMPLETE = "COMPLETE"
 RUN_MANIFEST = "manifests/MANIFEST_RUN.json"
-RUN_FILES = ("activation.json", "state.json", "run_log.jsonl")
+RUN_FILES = ("activation.json", "state.json", "run_log.jsonl", "void_log.jsonl")
+# Raw bytes of temp files a crash left unlinked, kept by recovery and sealed as run files.
+RECOVERY_DIR = "recovery"
+REMNANT_SUFFIX = ".remnant"
 # Never evidence: the OS lock file (empty, byte-locked while held) and the log written without it.
 NON_EVIDENCE = ("run.lock", "lock_contention.jsonl")
 
@@ -96,6 +99,11 @@ def write_run_manifest(
     closed = [d for d in _days(record) if (run_dir / _manifest_rel(d)).exists()]
     run_files = [p for p in RUN_FILES if (run_dir / p).exists()]
     run_files += [f"{VOID_DIR}/{p.name}" for p in sorted((run_dir / VOID_DIR).glob("*.json"))]
+    run_files += [
+        f"{RECOVERY_DIR}/{p.name}"
+        for p in sorted((run_dir / RECOVERY_DIR).glob("*"))
+        if p.is_file()
+    ]
     doc = {
         "type": "run_manifest",
         "start_record": {"name": record_path.name, "sha256": record.sha256},

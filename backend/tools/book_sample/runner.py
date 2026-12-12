@@ -9,6 +9,7 @@ Run-directory layout:
     run.lock                          OS lock held for the firing
     run_log.jsonl                     one line per event, appended and fsynced
     claims/<slot>/<request>.json      exclusive, fsynced before the send (§3e)
+    recovery/<path>.<sha256>.remnant  bytes of a temp file a crash left unlinked
     responses/<slot>/<request>.json   the full request record, exclusive, fsynced after the send
     slots/slot_<slot>.jsonl.gz        published without replace (§4)
     identity/identity_<day>.jsonl.gz  published without replace (§4)
@@ -20,6 +21,7 @@ Once ``manifests/MANIFEST_RUN.json`` exists the run is sealed: a firing writes n
 from __future__ import annotations
 
 import base64
+import binascii
 import contextlib
 import email.utils
 import gzip
@@ -31,8 +33,9 @@ import re
 import traceback
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
-from typing import Iterator, Optional, Protocol
+from typing import BinaryIO, Iterator, Optional, Protocol
 from urllib.parse import quote, urlsplit
 
 from tools.book_sample import admission, durable, ledger
@@ -76,7 +79,34 @@ ABORTED_BAN = "ABORTED_BAN"
 ABORTED_RATE = "ABORTED_RATE"
 ABORTED_RATE_UNSPECIFIED = "ABORTED_RATE_UNSPECIFIED"
 MAX_DAILY_429 = 3
+RECOVERY_DIR = ledger.RECOVERY_DIR
+REMNANT_SUFFIX = ledger.REMNANT_SUFFIX
 _NO_FILE_FINAL = (admission.LATE, admission.SKIPPED_COOLDOWN, admission.AFTER_ABORT)
+
+
+class CorruptEvidence(Exception):
+    """A pending claim or response that does not decode to its record shape. Its bytes are kept."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(str(path))
+        self.path = path
+
+
+_CLAIM_FIELDS = {
+    "slot": int,
+    "name": str,
+    "url": str,
+    "scheduled_utc": str,
+    "claimed_wall_utc": str,
+    "claimed_mono_ns": int,
+}
+_RESPONSE_FIELDS = {
+    "name": str,
+    "request_status": str,
+    "wall_end_utc": str,
+    "headers": list,
+    "body_b64": str,
+}
 
 
 @dataclass(frozen=True)
@@ -178,8 +208,11 @@ def _locked_firing(
     )
     status = None
     if decision.kind in (admission.ADMIT_FIRST, admission.ADMIT):
-        _collect(run_dir, decision.slot, scheduled, transport, clock)
-        status, state = _finalise(cfg, decision.slot, state, clock)
+        try:
+            _collect(run_dir, decision.slot, scheduled, transport, clock)
+            status, state = _finalise(cfg, decision.slot, state, clock)
+        except CorruptEvidence as exc:
+            state = _evidence_abort(run_dir, state, clock, exc.path)
     elif decision.kind in _NO_FILE_FINAL and decision.slot not in state.final:
         state = replace(state, final={**state.final, decision.slot: decision.kind})
         save_state(run_dir / "state.json", state)
@@ -225,7 +258,7 @@ def seal(cfg: RunConfig, clock: Clock, code_sha: str, config_sha: str) -> Path:
         try:
             state = _recover(cfg, load_state(run_dir / "state.json"), clock)
         except StateCorrupt:
-            _remove_torn(run_dir, clock)
+            _quarantine_torn(run_dir, clock)
             terminal = ABORTED_STATE
         else:
             state, _ = _close(cfg, state, clock)
@@ -320,18 +353,31 @@ def _send(transport: Transport, claim: dict, clock: Clock) -> dict:
 def _recover(cfg: RunConfig, state: State, clock: Clock) -> State:
     """Remove torn temp files, then finalise every claimed slot with no final status (§3c, §3e).
 
-    A temp file was never linked into place, so it is not evidence; its removal is logged with its
-    hash. A claim directory with no claim file was never claimed (a kill between mkdir and write).
+    A temp file a crash left unlinked is kept byte for byte in ``recovery/`` (``_quarantine_torn``);
+    it is never read as a committed claim or response, so its request stays as the claims say. A claim directory with no claim file was never claimed (a kill between mkdir and write).
+    A slot whose claims or responses do not decode aborts the run (ABORTED_EVIDENCE) and is left
+    unfinalised with its bytes untouched; nothing is sent or rewritten for it.
     """
-    _remove_torn(cfg.run_dir, clock)
+    _quarantine_torn(cfg.run_dir, clock)
     claims = cfg.run_dir / "claims"
     pending = sorted(
         int(p.name)
         for p in claims.glob("*")
-        if p.is_dir() and int(p.name) not in state.final and has_claims(cfg.run_dir, int(p.name))
+        if p.is_dir()
+        and p.name.isdigit()
+        and int(p.name) not in state.final
+        and has_claims(cfg.run_dir, int(p.name))
     )
     for slot in pending:
-        status, state = _finalise(cfg, slot, state, clock)
+        try:
+            status, state = _finalise(cfg, slot, state, clock)
+        except CorruptEvidence as exc:
+            first = not state.abort
+            state = _evidence_abort(cfg.run_dir, state, clock, exc.path)
+            if first:
+                state = replace(state, abort_slot=slot)
+                save_state(cfg.run_dir / "state.json", state)
+            continue
         _log(cfg.run_dir, clock, "RECOVERED", slot=slot, status=status)
     return state
 
@@ -341,18 +387,30 @@ def has_claims(run_dir: Path, slot: int) -> bool:
     return any((run_dir / "claims" / str(slot)).glob("*.json"))
 
 
-def _remove_torn(run_dir: Path, clock: Clock) -> None:
-    """Delete every unlinked temp file under the run directory, logging path, size and SHA-256."""
+def _quarantine_torn(run_dir: Path, clock: Clock) -> None:
+    """Move every temp file's bytes into ``recovery/``, never deleting the only copy (Codex R5).
+
+    A temp whose committed file already holds the identical bytes (a crash after the link) is only
+    a redundant name and is removed. Any other temp is published, without replace, as
+    ``recovery/<path>.<sha256>.remnant`` and logged before its temp name goes. Remnants are sealed
+    in the run manifest; they are not committed records, so a claimed request without a committed
+    response stays INTERRUPTED_UNKNOWN and is never sent again.
+    """
     for tmp in sorted(run_dir.rglob("*" + durable.TMP_SUFFIX)):
         data = tmp.read_bytes()
-        _log(
-            run_dir,
-            clock,
-            "TMP_REMOVED",
-            path=tmp.relative_to(run_dir).as_posix(),
-            size=len(data),
-            sha256=hashlib.sha256(data).hexdigest(),
-        )
+        rel = tmp.relative_to(run_dir).as_posix()
+        sha = hashlib.sha256(data).hexdigest()
+        target = tmp.with_name(tmp.name[: -len(durable.TMP_SUFFIX)])
+        if target.is_file() and target.read_bytes() == data:
+            _log(run_dir, clock, "TMP_REDUNDANT", path=rel, sha256=sha)
+            tmp.unlink()
+            continue
+        dest = run_dir / RECOVERY_DIR / f"{rel.replace('/', '__')}.{sha}{REMNANT_SUFFIX}"
+        if not durable.publish_new(dest, data):
+            _log(run_dir, clock, "TMP_KEPT", path=rel, sha256=sha)
+            continue
+        to = dest.relative_to(run_dir).as_posix()
+        _log(run_dir, clock, "TMP_QUARANTINED", path=rel, size=len(data), sha256=sha, to=to)
         tmp.unlink()
 
 
@@ -394,11 +452,17 @@ def _finalise(cfg: RunConfig, slot: int, state: State, clock: Clock) -> tuple[Op
 
 
 def _build(run_dir: Path, slot: int) -> tuple[list[dict], datetime]:
-    """The slot's records in request order, from disk only (§3e recovery rules)."""
+    """The slot's records in request order, from disk only (§3e recovery rules).
+
+    Raises CorruptEvidence for a claim or response that does not decode to its record shape.
+    """
     claims = {
-        p.stem: json.loads(p.read_bytes()) for p in (run_dir / "claims" / str(slot)).glob("*.json")
+        p.stem: _read_claim(p, slot, p.stem)
+        for p in (run_dir / "claims" / str(slot)).glob("*.json")
     }
     scheduled = next(iter(claims.values()))["scheduled_utc"]
+    if any(c["scheduled_utc"] != scheduled for c in claims.values()):
+        raise CorruptEvidence(run_dir / "claims" / str(slot))
     names = [IDENTITY] if IDENTITY in claims else []
     records, cut = [], None
     for name in [*names, *SLOT_REQUESTS]:
@@ -411,7 +475,7 @@ def _build(run_dir: Path, slot: int) -> tuple[list[dict], datetime]:
             cut = INTERRUPTED
             records.append(_interrupted(claim))
         else:
-            record = json.loads(response.read_bytes())
+            record = _read_response(response, name)
             records.append(record)
             if record["http_status"] in STOP_CODES:
                 cut = f"{STOP_LABEL[name]}_{record['http_status']}"
@@ -489,7 +553,9 @@ def retry_until(headers: list, now: datetime) -> Optional[datetime]:
     return when
 
 
-def _valid_update_id(record: dict, tick, last_id: Optional[int]) -> Optional[int]:
+def _valid_update_id(
+    record: dict, tick: Optional[Decimal], last_id: Optional[int]
+) -> Optional[int]:
     """The book's ``lastUpdateId`` if it is structurally valid under the day's identity, else None."""
     if tick is None:
         return None
@@ -502,13 +568,13 @@ def _valid_update_id(record: dict, tick, last_id: Optional[int]) -> Optional[int
 def _tick_sizes(run_dir: Path, day: str, zero: ZeroSemantics) -> dict:
     """Pair -> tickSize for pairs whose identity that day passed; empty if none recorded."""
     for claim_path in (run_dir / "claims").glob(f"*/{IDENTITY}.json"):
-        claim = json.loads(claim_path.read_bytes())
+        claim = _read_claim(claim_path, _dir_slot(claim_path), IDENTITY)
         if datetime.fromisoformat(claim["scheduled_utc"]).date().isoformat() != day:
             continue
         response = _response_path(run_dir, claim["slot"], IDENTITY)
         if not response.exists():
             return {}
-        record = json.loads(response.read_bytes())
+        record = _read_response(response, IDENTITY)
         if record["http_status"] != 200:
             return {}
         checked = check_identity(base64.b64decode(record["body_b64"]), zero)
@@ -519,27 +585,107 @@ def _tick_sizes(run_dir: Path, day: str, zero: ZeroSemantics) -> dict:
 def _identity_claimed(run_dir: Path, day: str) -> bool:
     """Whether that UTC day's identity request has a claim (it is then never sent again)."""
     for claim_path in (run_dir / "claims").glob(f"*/{IDENTITY}.json"):
-        claim = json.loads(claim_path.read_bytes())
+        claim = _read_claim(claim_path, _dir_slot(claim_path), IDENTITY)
         if datetime.fromisoformat(claim["scheduled_utc"]).date().isoformat() == day:
             return True
     return False
 
 
+def _dir_slot(claim_path: Path) -> Optional[int]:
+    """The slot number its claim directory names, or None if the name is not a slot number."""
+    name = claim_path.parent.name
+    return int(name) if name.isdigit() else None
+
+
+def _read_claim(path: Path, slot: Optional[int], name: str) -> dict:
+    """A claim with every field typed, for this slot and request; else CorruptEvidence."""
+    claim = _read_record(path, _CLAIM_FIELDS)
+    if (claim["slot"], claim["name"]) != (slot, name) or not _is_iso(claim["scheduled_utc"]):
+        raise CorruptEvidence(path)
+    return claim
+
+
+def _read_response(path: Path, name: str) -> dict:
+    """A request record with the fields recovery reads, typed and consistent; else CorruptEvidence."""
+    record = _read_record(path, _RESPONSE_FIELDS)
+    status = record.get("http_status")
+    has_status = isinstance(status, int) and not isinstance(status, bool)
+    ok = (
+        record["name"] == name
+        and (
+            (record["request_status"] == RESPONSE and has_status)
+            or (record["request_status"] == EXCEPTION and status is None)
+        )
+        and _is_iso(record["wall_end_utc"])
+        and all(_is_header(h) for h in record["headers"])
+        and _is_b64(record["body_b64"])
+    )
+    if not ok:
+        raise CorruptEvidence(path)
+    return record
+
+
+def _read_record(path: Path, fields: dict[str, type]) -> dict:
+    """A JSON object holding ``fields`` with their types (bool is not an int); else CorruptEvidence."""
+    try:
+        doc = json.loads(path.read_bytes())
+    except ValueError as exc:
+        raise CorruptEvidence(path) from exc
+    if not isinstance(doc, dict) or any(
+        not isinstance(doc.get(k), t) or isinstance(doc.get(k), bool) for k, t in fields.items()
+    ):
+        raise CorruptEvidence(path)
+    return doc
+
+
+def _is_iso(text: str) -> bool:
+    """Whether ``text`` parses as an ISO-8601 datetime."""
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_header(h: object) -> bool:
+    """A recorded header: a [name, value] pair of strings."""
+    return isinstance(h, list) and len(h) == 2 and all(isinstance(x, str) for x in h)
+
+
+def _is_b64(text: str) -> bool:
+    """Whether ``text`` is strict base64."""
+    try:
+        base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return True
+
+
 def _evidence_abort(run_dir: Path, state: State, clock: Clock, path: Path) -> State:
-    """An evidence file collision: log it and persist ABORTED_EVIDENCE (§4)."""
-    _log(run_dir, clock, ABORTED_EVIDENCE, path=path.name)
+    """An evidence collision or undecodable pending record: log it, persist ABORTED_EVIDENCE (§4)."""
+    _log(run_dir, clock, ABORTED_EVIDENCE, path=_rel(run_dir, path))
     state = replace(state, abort=state.abort or ABORTED_EVIDENCE)
     save_state(run_dir / "state.json", state)
     return state
 
 
-def _log(run_dir: Path, clock: Clock, event: str, name: str = "run_log.jsonl", **fields) -> None:
+def _log(
+    run_dir: Path, clock: Clock, event: str, name: str = "run_log.jsonl", **fields: object
+) -> None:
     """Append one fsynced line to the run log (or, without the lock, the contention log)."""
     line = json.dumps({"wall_utc": clock.wall().isoformat(), "event": event, **fields})
     with open(run_dir / name, "ab") as fh:
         fh.write(line.encode() + b"\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def _rel(run_dir: Path, path: Path) -> str:
+    """``path`` relative to the run directory where it lies inside it, else its name."""
+    try:
+        return path.relative_to(run_dir).as_posix()
+    except ValueError:
+        return path.name
 
 
 def _response_path(run_dir: Path, slot: int, name: str) -> Path:
@@ -562,7 +708,7 @@ def _jsonl(docs: list[dict]) -> bytes:
 if os.name == "nt":
     import msvcrt
 
-    def _try_lock(fh) -> bool:
+    def _try_lock(fh: BinaryIO) -> bool:
         fh.seek(0)
         try:
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
@@ -570,19 +716,19 @@ if os.name == "nt":
             return False
         return True
 
-    def _unlock(fh) -> None:
+    def _unlock(fh: BinaryIO) -> None:
         fh.seek(0)
         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 else:
     import fcntl
 
-    def _try_lock(fh) -> bool:
+    def _try_lock(fh: BinaryIO) -> bool:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
         return True
 
-    def _unlock(fh) -> None:
+    def _unlock(fh: BinaryIO) -> None:
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

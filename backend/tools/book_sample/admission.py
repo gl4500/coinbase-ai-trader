@@ -2,14 +2,16 @@
 
 ``admit`` decides, before any network call, whether a firing may make requests. It reads the
 binding from disk on every call, so a restarted process continues the same run (§3c). It writes
-only `activation.json` (on first activation) and `void/<start-record SHA>.json` (on a missed
-activation), both exclusive creates fsynced before it returns.
+only `activation.json` (on first activation), and `void/<start-record SHA>.json` plus a line in
+`void_log.jsonl` (on a missed activation), all fsynced before it returns. The void log is the
+independent history that lets a void lost before a replacement activates be detected (Codex R4).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -37,10 +39,12 @@ SKIPPED_COOLDOWN = "SKIPPED_COOLDOWN"
 ABORTED_BINDING = "ABORTED_BINDING"
 REFUSED_START_RECORD = "REFUSED_START_RECORD"
 REFUSED_VOID = "REFUSED_VOID"
+REFUSED_VOID_HISTORY = "REFUSED_VOID_HISTORY"
 REFUSED_STALE_AUTH = "REFUSED_STALE_AUTH"
 
 ACTIVATION = "activation.json"
 VOID_DIR = "void"
+VOID_LOG = "void_log.jsonl"
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,12 @@ def _first_activation(
     now: datetime,
     state: State,
 ) -> Decision:
-    """§3a steps 2-4 and the §3c missed-activation void."""
+    """§3a steps 2-4 and the §3c missed-activation void.
+
+    Refused (REFUSED_VOID_HISTORY) when a logged void file is missing or changed.
+    """
+    if not _reconcile_voids(run_dir):
+        return Decision(REFUSED_VOID_HISTORY, record=record)
     voids = _void_times(run_dir)
     if voids is None or record.sha256 in voids:
         return Decision(REFUSED_VOID, record=record)
@@ -225,13 +234,63 @@ def _void_times(run_dir: Path) -> Optional[dict[str, datetime]]:
 
 
 def _write_void(run_dir: Path, record: StartRecord, now: datetime) -> None:
-    """Exclusive-create the immutable void record for ``record``."""
+    """Exclusive-create the immutable void record for ``record``, then log its name and hash."""
     doc = {
         "start_record_sha256": record.sha256,
         "seal_sha256": record.seal_sha256,
         "voided_utc": now.isoformat(),
     }
-    durable.exclusive_write(run_dir / VOID_DIR / f"{record.sha256}.json", _json(doc))
+    data = _json(doc)
+    path = run_dir / VOID_DIR / f"{record.sha256}.json"
+    durable.exclusive_write(path, data)
+    _log_void(run_dir, path.name, hashlib.sha256(data).hexdigest())
+
+
+def _log_void(run_dir: Path, name: str, sha: str) -> None:
+    """Append one fsynced ``{"name", "sha256"}`` line to the void log."""
+    line = json.dumps({"name": name, "sha256": sha}, sort_keys=True).encode() + b"\n"
+    with open(run_dir / VOID_LOG, "ab") as fh:
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def void_log(run_dir: Path) -> Optional[dict[str, str]]:
+    """Void file name -> SHA-256 as logged when each void was written; {} if there is no log.
+
+    None if the log does not decode or names one file with two hashes.
+    """
+    path = run_dir / VOID_LOG
+    if not path.exists():
+        return {}
+    found: dict[str, str] = {}
+    try:
+        for line in path.read_bytes().splitlines():
+            entry = json.loads(line)
+            name, sha = entry["name"], entry["sha256"]
+            if not (isinstance(name, str) and isinstance(sha, str)) or found.get(name, sha) != sha:
+                return None
+            found[name] = sha
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return found
+
+
+def _reconcile_voids(run_dir: Path) -> bool:
+    """Every logged void file is present with its logged hash.
+
+    A void file with no log line (a crash between the two writes) is logged now. False if the log
+    does not decode or a logged void is missing or changed.
+    """
+    logged = void_log(run_dir)
+    if logged is None:
+        return False
+    present = void_inventory(run_dir)
+    if any(present.get(name) != sha for name, sha in logged.items()):
+        return False
+    for name in sorted(present.keys() - logged.keys()):
+        _log_void(run_dir, name, present[name])
+    return True
 
 
 def void_inventory(run_dir: Path) -> dict[str, str]:

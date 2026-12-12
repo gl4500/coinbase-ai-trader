@@ -5,7 +5,8 @@ Fake transport and fake clock only; no network.
 
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -26,38 +27,38 @@ END = SLOTS[0] - timedelta(minutes=5) + timedelta(days=14)
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path: Path) -> dict:
     return _make_env(tmp_path)
 
 
-def _ledger(env, day=DAY0):
+def _ledger(env: dict, day: str = DAY0) -> dict:
     return json.loads((env["run"] / "ledger" / f"ledger_{day}.json").read_bytes())
 
 
-def _manifest(env, day=DAY0):
+def _manifest(env: dict, day: str = DAY0) -> dict:
     return json.loads((env["run"] / "manifests" / f"MANIFEST_{day}.json").read_bytes())
 
 
-def _status(env, day=DAY0):
+def _status(env: dict, day: str = DAY0) -> dict[int, str]:
     return {e["slot"]: e["status"] for e in _ledger(env, day)["slots"]}
 
 
-def _sha(path):
+def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _close(env, at):
+def _close(env: dict, at: datetime) -> list[str]:
     env["clock"].now = at
     return close_days(env["cfg"], env["clock"])
 
 
-def test_no_day_closes_before_its_end(env):
+def test_no_day_closes_before_its_end(env: dict) -> None:
     _fire(env, 0)
     assert _close(env, DAY1 - timedelta(minutes=6)) == []
     assert not (env["run"] / "ledger").exists()
 
 
-def test_day_close_gives_every_slot_exactly_one_status_and_fills_missed(env):
+def test_day_close_gives_every_slot_exactly_one_status_and_fills_missed(env: dict) -> None:
     _fire(env, 0)
     _fire(env, 3, offset=61)  # LATE
     _fire(env, 5)  # restart between slots: binding re-read, next slot admitted
@@ -69,7 +70,7 @@ def test_day_close_gives_every_slot_exactly_one_status_and_fills_missed(env):
     assert _state(env).final[1] == "MISSED"
 
 
-def test_ledger_file_entries_name_the_file_and_its_sha(env):
+def test_ledger_file_entries_name_the_file_and_its_sha(env: dict) -> None:
     _fire(env, 0)
     _close(env, DAY1)
     entry = _ledger(env)["slots"][0]
@@ -85,7 +86,7 @@ def test_ledger_file_entries_name_the_file_and_its_sha(env):
     assert (missed["status"], missed["file"], missed["sha256"]) == ("MISSED", None, None)
 
 
-def test_late_firing_after_close_cannot_change_a_missed_slot(env):
+def test_late_firing_after_close_cannot_change_a_missed_slot(env: dict) -> None:
     _fire(env, 0)
     _close(env, DAY1)
     before = (env["run"] / "ledger" / f"ledger_{DAY0}.json").read_bytes()
@@ -94,7 +95,9 @@ def test_late_firing_after_close_cannot_change_a_missed_slot(env):
     assert (env["run"] / "ledger" / f"ledger_{DAY0}.json").read_bytes() == before
 
 
-def test_after_an_abort_unrecorded_later_slots_are_after_abort_and_earlier_gaps_missed(env):
+def test_after_an_abort_unrecorded_later_slots_are_after_abort_and_earlier_gaps_missed(
+    env: dict,
+) -> None:
     _fire(env, 0)
     env["t"].replies["time"] = Response(418, [], b"")
     _fire(env, 2)
@@ -104,7 +107,7 @@ def test_after_an_abort_unrecorded_later_slots_are_after_abort_and_earlier_gaps_
     assert {st[i] for i in range(3, 96)} == {"AFTER_ABORT"}
 
 
-def test_a_crashed_slot_is_recovered_before_its_day_closes(env):
+def test_a_crashed_slot_is_recovered_before_its_day_closes(env: dict) -> None:
     env["t"].replies["depth_BTCUSD"] = "crash_after_send"
     with pytest.raises(Crash):
         _fire(env, 0)
@@ -112,14 +115,14 @@ def test_a_crashed_slot_is_recovered_before_its_day_closes(env):
     assert _status(env)[0] == "FILE_PARTIAL"
 
 
-def test_the_first_firing_of_a_new_day_closes_the_previous_day(env):
+def test_the_first_firing_of_a_new_day_closes_the_previous_day(env: dict) -> None:
     _fire(env, 0)
     _fire(env, 96)
     assert _status(env)[0] == "FILE_COMPLETE"
     assert _status(env)[95] == "MISSED"
 
 
-def test_daily_manifest_lists_the_exact_inventory_and_dependencies(env):
+def test_daily_manifest_lists_the_exact_inventory_and_dependencies(env: dict) -> None:
     _fire(env, 0)
     _fire(env, 1)
     _close(env, DAY1)
@@ -144,7 +147,7 @@ def test_daily_manifest_lists_the_exact_inventory_and_dependencies(env):
     }
 
 
-def test_closing_twice_changes_nothing(env):
+def test_closing_twice_changes_nothing(env: dict) -> None:
     _fire(env, 0)
     _close(env, DAY1)
     snap = {
@@ -157,12 +160,14 @@ def test_closing_twice_changes_nothing(env):
     assert _state(env).abort is None
 
 
-def test_a_crash_between_ledger_and_manifest_republishes_identically(env, monkeypatch):
+def test_a_crash_between_ledger_and_manifest_republishes_identically(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _fire(env, 0)
     real = runner.durable.publish_new
     calls = []
 
-    def boom(path, data):
+    def boom(path: Path, data: bytes) -> bool:
         calls.append(path)
         if path.name.startswith("MANIFEST_"):
             raise Crash()
@@ -177,12 +182,12 @@ def test_a_crash_between_ledger_and_manifest_republishes_identically(env, monkey
     assert _manifest(env)["files"][f"ledger/ledger_{DAY0}.json"]
 
 
-def test_nothing_closes_before_activation(env):
+def test_nothing_closes_before_activation(env: dict) -> None:
     assert _close(env, END + timedelta(days=1)) == []
     assert not (env["run"] / "ledger").exists()
 
 
-def test_seal_is_refused_before_the_end(env):
+def test_seal_is_refused_before_the_end(env: dict) -> None:
     _fire(env, 0)
     env["clock"].now = END - timedelta(seconds=1)
     with pytest.raises(RunNotEnded):
@@ -190,7 +195,7 @@ def test_seal_is_refused_before_the_end(env):
     assert not (env["run"] / "manifests" / "MANIFEST_RUN.json").exists()
 
 
-def test_seal_closes_every_day_and_writes_the_run_manifest(env):
+def test_seal_closes_every_day_and_writes_the_run_manifest(env: dict) -> None:
     _fire(env, 0)
     env["clock"].now = END
     path = seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
@@ -212,7 +217,7 @@ def test_seal_closes_every_day_and_writes_the_run_manifest(env):
     assert m["voided_start_records"] == []
 
 
-def test_aborted_run_manifest_names_the_abort(env):
+def test_aborted_run_manifest_names_the_abort(env: dict) -> None:
     env["t"].replies["time"] = Response(418, [], b"")
     _fire(env, 0)
     env["clock"].now = END
@@ -220,7 +225,7 @@ def test_aborted_run_manifest_names_the_abort(env):
     assert json.loads(path.read_bytes())["terminal_status"] == "ABORTED_BAN"
 
 
-def test_after_the_seal_a_firing_writes_nothing(env):
+def test_after_the_seal_a_firing_writes_nothing(env: dict) -> None:
     _fire(env, 0)
     env["clock"].now = END
     seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
@@ -231,13 +236,13 @@ def test_after_the_seal_a_firing_writes_nothing(env):
     assert {p: p.read_bytes() for p in env["run"].rglob("*") if p.is_file()} == snap
 
 
-def _snapshot(env):
+def _snapshot(env: dict) -> dict[Path, bytes]:
     return {
         p: p.read_bytes() for p in env["run"].rglob("*") if p.is_file() and p.name != "run.lock"
     }
 
 
-def test_a_second_seal_returns_the_manifest_and_writes_nothing(env):
+def test_a_second_seal_returns_the_manifest_and_writes_nothing(env: dict) -> None:
     _fire(env, 0)
     env["clock"].now = END
     path = seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
@@ -246,7 +251,7 @@ def test_a_second_seal_returns_the_manifest_and_writes_nothing(env):
     assert _snapshot(env) == snap
 
 
-def test_a_firing_that_takes_the_lock_after_the_seal_writes_nothing(env):
+def test_a_firing_that_takes_the_lock_after_the_seal_writes_nothing(env: dict) -> None:
     _fire(env, 0)
     env["clock"].now = END
     seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
@@ -256,7 +261,7 @@ def test_a_firing_that_takes_the_lock_after_the_seal_writes_nothing(env):
     assert _snapshot(env) == snap
 
 
-def test_lock_contention_never_touches_the_run_log(env):
+def test_lock_contention_never_touches_the_run_log(env: dict) -> None:
     _fire(env, 0)
     log = (env["run"] / "run_log.jsonl").read_bytes()
     with runner.run_lock(env["run"]) as held:
@@ -267,7 +272,7 @@ def test_lock_contention_never_touches_the_run_log(env):
     assert b"LOCKED" in (env["run"] / "lock_contention.jsonl").read_bytes()
 
 
-def test_gap_after_an_abort_is_after_abort_even_before_a_late_slot(env):
+def test_gap_after_an_abort_is_after_abort_even_before_a_late_slot(env: dict) -> None:
     _fire(env, 0)
     env["t"].replies["time"] = Response(418, [], b"")
     _fire(env, 1)

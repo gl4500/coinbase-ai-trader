@@ -172,8 +172,10 @@ def _one_notional(flt: Mapping[str, object], legs: tuple[Decimal, Decimal]) -> s
     for flag, field, kind in checks:
         if flag not in flt:
             return NOTIONAL_PROXY_UNRESOLVED
-        if flt[flag] is not True or field not in flt:
+        if flt[flag] is not True:
             continue
+        if field not in flt:
+            return NOTIONAL_PROXY_UNRESOLVED
         bound = Decimal(str(flt[field]))
         if any((leg < bound) if kind == "min" else (leg > bound) for leg in legs):
             return NOTIONAL_PROXY_FAIL

@@ -63,7 +63,7 @@ Format: reverse-chronological by session date.
   (absent until the taker rate is re-captured); the §8 unmeasured list and the claim limit.
   `verify.py` inventories the final manifest's analysis outputs and checks its run-manifest SHA.
 - Pre-review fixes (fresh-agent review of e19fbfb): `exclusive_write` is temp + link (a file is
-  complete or absent); recovery removes unlinked temp files (logged with SHA-256) and treats an empty
+  complete or absent); recovery handles unlinked temp files (see R5 below) and treats an empty
   claim directory as never claimed; `seal` is idempotent and re-checked under the lock, and lock
   contention goes to non-evidence `lock_contention.jsonl`, so nothing changes a sealed run; `seal` after
   the end also covers terminal aborts with unclosable days or corrupt state (`unclosed_days`, report
@@ -73,6 +73,21 @@ Format: reverse-chronological by session date.
   `state.abort_slot` places AFTER_ABORT; report splits carry spread/impact and notional counts; the
   taker fee is required at analysis; CLOCK_JUMP includes the slot's identity request; an exception's
   HTTP_ERROR reason is its class.
+- Codex review fixes (PR #136 at fd66296, CHANGES REQUESTED R1-R6):
+  R1 a market-applicable notional bound that is missing (`MIN_NOTIONAL` without `minNotional`, or
+  `NOTIONAL` without its min or max while that flag is true) is `NOTIONAL_PROXY_UNRESOLVED` (+inf), never
+  a finite cost; R2 recovery reads claims and responses through strict typed readers, and an undecodable
+  or wrong-shape pending record aborts the run (`ABORTED_EVIDENCE`, path logged) with its bytes untouched
+  and no further sends, so the fixed-end seal and an INDETERMINATE report still follow (a `null` claim was
+  previously read as never requested); R3 the verifier validates manifest, ledger, slot and identity
+  shapes and reports a malformed record as a problem instead of raising, so `run_analysis` publishes
+  INDETERMINATE; R4 each void is also logged with its SHA-256 in `void_log.jsonl` (sealed as a run
+  file), a void lost or changed before a replacement activates refuses it (`REFUSED_VOID_HISTORY`), and
+  the verifier checks the log against the activation inventory; R5 recovery no longer deletes torn temp
+  files: their bytes are kept in `recovery/<path>.<sha256>.remnant` (sealed, read as raw bytes, never as
+  a committed record, so the request stays `INTERRUPTED_UNKNOWN` and is not re-sent), and only a temp
+  whose committed file holds identical bytes is removed (`TMP_REDUNDANT`); R6 every signature in the
+  package and its tests is fully annotated.
 - Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
   the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
 - Authorises no market-data request; collection still needs the seal and operator authorisation.

@@ -3,6 +3,8 @@
 import json
 from datetime import timedelta
 from decimal import Decimal as D
+from pathlib import Path
+from typing import Iterable
 
 import pytest
 
@@ -21,7 +23,7 @@ FEE = D("2")
 
 
 @pytest.fixture
-def env(tmp_path):
+def env(tmp_path: Path) -> dict:
     e = _make_env(tmp_path)
     t = NowTransport(e["clock"], e["run"])
     t.replies.update(time="now", depth_BTCUSD=_ok(_deep()), depth_ETHUSD=_ok(_deep()))
@@ -29,29 +31,29 @@ def env(tmp_path):
     return e
 
 
-def _sealed(env, slots=(0, 1)):
+def _sealed(env: dict, slots: Iterable[int] = (0, 1)) -> None:
     for i in slots:
         _fire(env, i)
     env["clock"].now = END
     seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
 
 
-def _analyse(env, fee=FEE):
+def _analyse(env: dict, fee: object = FEE) -> Path:
     return run_analysis(env["run"], env["cfg"].record_path, env["cfg"].zero, fee)
 
 
-def _report(env):
+def _report(env: dict) -> dict:
     return json.loads((env["run"] / "analysis" / "report.json").read_bytes())
 
 
-def test_analysis_refuses_an_unsealed_run(env):
+def test_analysis_refuses_an_unsealed_run(env: dict) -> None:
     _fire(env, 0)
     with pytest.raises(NotSealed):
         _analyse(env)
     assert not (env["run"] / "analysis").exists()
 
 
-def test_analysis_writes_report_and_final_manifest_and_still_verifies(env):
+def test_analysis_writes_report_and_final_manifest_and_still_verifies(env: dict) -> None:
     _sealed(env)
     final = json.loads(_analyse(env).read_bytes())
     assert set(final["analysis"]) == {"analysis/report.json", "analysis/report.md"}
@@ -59,7 +61,7 @@ def test_analysis_writes_report_and_final_manifest_and_still_verifies(env):
     assert verify(env["run"], env["cfg"].record_path) == []
 
 
-def test_rerun_is_a_no_op(env):
+def test_rerun_is_a_no_op(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     before = {p: p.read_bytes() for p in (env["run"] / "analysis").iterdir()}
@@ -67,14 +69,14 @@ def test_rerun_is_a_no_op(env):
     assert before == {p: p.read_bytes() for p in (env["run"] / "analysis").iterdir()}
 
 
-def test_a_different_fee_cannot_replace_the_report(env):
+def test_a_different_fee_cannot_replace_the_report(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     with pytest.raises(EvidenceCollision):
         _analyse(env, fee=D("3"))
 
 
-def test_report_holds_counts_coverage_and_distributions(env):
+def test_report_holds_counts_coverage_and_distributions(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     btc = _report(env)["pairs"]["BTCUSD"]
@@ -95,14 +97,14 @@ def test_report_holds_counts_coverage_and_distributions(env):
     assert btc["latency_seconds"]["n"] == 2
 
 
-def test_analysis_without_the_fee_is_refused_and_writes_nothing(env):
+def test_analysis_without_the_fee_is_refused_and_writes_nothing(env: dict) -> None:
     _sealed(env)
     with pytest.raises(TypeError):
         _analyse(env, fee=None)
     assert not (env["run"] / "analysis").exists()
 
 
-def test_failed_verification_gives_indeterminate_and_no_statistics(env):
+def test_failed_verification_gives_indeterminate_and_no_statistics(env: dict) -> None:
     _sealed(env)
     (env["run"] / "claims" / "0" / "time.json").write_bytes(b"{}")
     _analyse(env)
@@ -113,7 +115,7 @@ def test_failed_verification_gives_indeterminate_and_no_statistics(env):
     assert "pairs" not in r
 
 
-def test_edited_analysis_output_fails_verification(env):
+def test_edited_analysis_output_fails_verification(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     md = env["run"] / "analysis" / "report.md"
@@ -121,7 +123,7 @@ def test_edited_analysis_output_fails_verification(env):
     assert any("hash mismatch" in p for p in verify(env["run"], env["cfg"].record_path))
 
 
-def test_a_planted_report_before_the_final_manifest_is_a_collision(env):
+def test_a_planted_report_before_the_final_manifest_is_a_collision(env: dict) -> None:
     _sealed(env)
     (env["run"] / "analysis").mkdir()
     (env["run"] / "analysis" / "report.json").write_bytes(b"{}")
@@ -131,7 +133,7 @@ def test_a_planted_report_before_the_final_manifest_is_a_collision(env):
     assert not (env["run"] / "manifests" / "MANIFEST_FINAL.json").exists()
 
 
-def _obs(i, pair, bp, flags=()):
+def _obs(i: int, pair: str, bp: str, flags: Iterable[str] = ()) -> Observation:
     return Observation(
         i,
         pair,
@@ -146,7 +148,7 @@ def _obs(i, pair, bp, flags=()):
     )
 
 
-def test_worst_list_is_twenty_most_costly_with_infinity_first():
+def test_worst_list_is_twenty_most_costly_with_infinity_first() -> None:
     obs = [_obs(i, p, str(i)) for i in range(30) for p in ("BTCUSD", "ETHUSD")]
     obs[0] = Observation(
         0,
@@ -167,7 +169,7 @@ def test_worst_list_is_twenty_most_costly_with_infinity_first():
     assert [w["slot"] for w in worst[1:4]] == [29, 28, 27]
 
 
-def test_subsets_are_beside_not_instead_of_the_full_series():
+def test_subsets_are_beside_not_instead_of_the_full_series() -> None:
     obs = [
         _obs(i, p, "5", flags=("SLOW",) if i % 2 else ())
         for i in range(10)
@@ -181,7 +183,7 @@ def test_subsets_are_beside_not_instead_of_the_full_series():
     assert r["pairs"]["BTCUSD"]["counts"]["flags"]["SLOW"] == 5
 
 
-def test_run_manifest_edited_after_the_final_manifest_fails(env):
+def test_run_manifest_edited_after_the_final_manifest_fails(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     rm = env["run"] / "manifests" / "MANIFEST_RUN.json"
@@ -190,14 +192,14 @@ def test_run_manifest_edited_after_the_final_manifest_fails(env):
     assert any("run manifest hash mismatch" in p for p in problems)
 
 
-def test_malformed_final_manifest_fails(env):
+def test_malformed_final_manifest_fails(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     (env["run"] / "manifests" / "MANIFEST_FINAL.json").write_bytes(b"[]")
     assert any("MANIFEST_FINAL" in p for p in verify(env["run"], env["cfg"].record_path))
 
 
-def test_failed_verification_stops_before_classification(env):
+def test_failed_verification_stops_before_classification(env: dict) -> None:
     import gzip
 
     _sealed(env)
@@ -206,7 +208,7 @@ def test_failed_verification_stops_before_classification(env):
     assert _report(env)["decision"] == "INDETERMINATE"
 
 
-def test_a_different_final_manifest_is_never_replaced(env):
+def test_a_different_final_manifest_is_never_replaced(env: dict) -> None:
     _sealed(env)
     _analyse(env)
     fm = env["run"] / "manifests" / "MANIFEST_FINAL.json"
@@ -217,7 +219,7 @@ def test_a_different_final_manifest_is_never_replaced(env):
     assert fm.read_bytes() == before
 
 
-def test_unmeasured_list_is_the_protocol_section_8_list():
+def test_unmeasured_list_is_the_protocol_section_8_list() -> None:
     r = build_report([], decide([], False, "COMPLETE"), ["x"], "COMPLETE", FEE)
     assert len(r["cost_components"]["unmeasured"]) == 10
     assert r["cost_components"]["unmeasured"][-1] == "regimes outside these 14 days"
@@ -226,7 +228,7 @@ def test_unmeasured_list_is_the_protocol_section_8_list():
 # --- crash during the analysis (pre-review T1) ---------------------------------------------------
 
 
-def test_torn_report_temp_file_does_not_poison_the_retry(env):
+def test_torn_report_temp_file_does_not_poison_the_retry(env: dict) -> None:
     _sealed(env)
     (env["run"] / "analysis").mkdir()
     (env["run"] / "analysis" / "report.json.tmp").write_bytes(b'{"decis')
@@ -236,13 +238,15 @@ def test_torn_report_temp_file_does_not_poison_the_retry(env):
 
 
 @pytest.mark.parametrize("dies_at", ["report.md", "MANIFEST_FINAL.json"])
-def test_crash_between_analysis_publishes_then_retry_completes(env, monkeypatch, dies_at):
+def test_crash_between_analysis_publishes_then_retry_completes(
+    env: dict, monkeypatch: pytest.MonkeyPatch, dies_at: str
+) -> None:
     from tools.book_sample import durable
 
     _sealed(env)
     real = durable.publish_new
 
-    def die(path, data):
+    def die(path: Path, data: bytes) -> bool:
         if path.name == dies_at:
             raise RuntimeError("killed")
         return real(path, data)
@@ -256,7 +260,7 @@ def test_crash_between_analysis_publishes_then_retry_completes(env, monkeypatch,
     assert verify(env["run"], env["cfg"].record_path) == []
 
 
-def test_other_files_in_analysis_still_fail_before_the_final_manifest(env):
+def test_other_files_in_analysis_still_fail_before_the_final_manifest(env: dict) -> None:
     _sealed(env)
     (env["run"] / "analysis").mkdir()
     (env["run"] / "analysis" / "notes.txt").write_bytes(b"x")
@@ -266,7 +270,7 @@ def test_other_files_in_analysis_still_fail_before_the_final_manifest(env):
 # --- terminal aborts still get a run manifest and a report (pre-review T6) ------------------------
 
 
-def test_evidence_collision_run_is_sealed_and_reported_indeterminate(env):
+def test_evidence_collision_run_is_sealed_and_reported_indeterminate(env: dict) -> None:
     _fire(env, 0)
     planted = env["run"] / "slots" / "slot_0001.jsonl.gz"
     planted.write_bytes(b"someone else's file")
@@ -283,7 +287,7 @@ def test_evidence_collision_run_is_sealed_and_reported_indeterminate(env):
     assert planted.read_bytes() == b"someone else's file"
 
 
-def test_corrupt_state_run_is_sealed_and_reported_indeterminate(env):
+def test_corrupt_state_run_is_sealed_and_reported_indeterminate(env: dict) -> None:
     _fire(env, 0)
     (env["run"] / "state.json").write_text("{")
     env["clock"].now = END
@@ -296,7 +300,9 @@ def test_corrupt_state_run_is_sealed_and_reported_indeterminate(env):
     assert (env["run"] / "state.json").read_text() == "{"
 
 
-def test_a_complete_run_still_needs_every_day_closed(env, monkeypatch):
+def test_a_complete_run_still_needs_every_day_closed(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tools.book_sample import ledger as ledger_mod
     from tools.book_sample.ledger import RunNotEnded
 
@@ -309,7 +315,7 @@ def test_a_complete_run_still_needs_every_day_closed(env, monkeypatch):
         seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
 
 
-def test_malformed_run_manifest_gives_an_indeterminate_report(env):
+def test_malformed_run_manifest_gives_an_indeterminate_report(env: dict) -> None:
     _sealed(env)
     (env["run"] / "manifests" / "MANIFEST_RUN.json").write_bytes(b"[]")
     _analyse(env)
@@ -321,7 +327,7 @@ def test_malformed_run_manifest_gives_an_indeterminate_report(env):
 # --- report detail (pre-review T8, T9) -----------------------------------------------------------
 
 
-def test_splits_carry_spread_and_impact_and_notional_counts():
+def test_splits_carry_spread_and_impact_and_notional_counts() -> None:
     obs = [_obs(i, p, "5") for i in range(4) for p in ("BTCUSD", "ETHUSD")]
     r = build_report(obs, decide(obs, True, "COMPLETE"), [], "COMPLETE", FEE)
     s = r["pairs"]["BTCUSD"]["sizes"]["500"]
@@ -331,6 +337,31 @@ def test_splits_carry_spread_and_impact_and_notional_counts():
     assert s["notional"] == {"None": 4}
 
 
-def test_analysis_requires_the_fee():
+def test_analysis_requires_the_fee() -> None:
     with pytest.raises(TypeError):
         build_report([], decide([], False, "COMPLETE"), ["x"], "COMPLETE", None)
+
+
+def test_wrong_shape_ledger_gives_an_indeterminate_report(env: dict) -> None:
+    _sealed(env)
+    day = SLOTS[0].date().isoformat()
+    (env["run"] / "ledger" / f"ledger_{day}.json").write_bytes(b'{"slots":[null]}')
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "pairs" not in r
+
+
+def test_corrupt_pending_response_run_is_sealed_and_reported_indeterminate(env: dict) -> None:
+    _fire(env, 0)
+    env["t"].replies["depth_BTCUSD"] = "crash_after_send"
+    with pytest.raises(BaseException):
+        _fire(env, 1)
+    (env["run"] / "responses" / "1" / "time.json").write_bytes(b"{")
+    env["clock"].now = END
+    seal(env["cfg"], env["clock"], code_sha="c" * 64, config_sha="d" * 64)
+    _analyse(env)
+    r = _report(env)
+    assert r["decision"] == "INDETERMINATE"
+    assert "run aborted: ABORTED_EVIDENCE" in r["reasons"]
+    assert (env["run"] / "responses" / "1" / "time.json").read_bytes() == b"{"

@@ -12,8 +12,8 @@ def exclusive_write(path: Path, data: bytes) -> None:
     """Create ``path`` with ``data``, complete or not at all. Raises FileExistsError if it exists.
 
     The bytes go to a fsynced temp file that is hard-linked to ``path``; the link fails if ``path``
-    exists, so the file is never truncated or replaced. A kill before the link leaves only the temp
-    file, which recovery removes (``runner``). Parent directories are created.
+    exists, so the file is never truncated or replaced. A crash before the link leaves only the temp
+    file, whose bytes recovery keeps in ``recovery/`` (``runner``). Parent directories are created.
     """
     if not _link_new(path, data):
         raise FileExistsError(str(path))

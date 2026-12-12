@@ -10,15 +10,22 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
-from tools.book_sample.admission import ACTIVATION, VOID_DIR, verify_start_record, void_inventory
+from tools.book_sample.admission import (
+    ACTIVATION,
+    VOID_DIR,
+    verify_start_record,
+    void_inventory,
+    void_log,
+)
 from tools.book_sample.ledger import (
     COMPLETE,
     FILE_COMPLETE,
     FILE_STATUSES,
     NO_FILE_STATUSES,
     NON_EVIDENCE,
+    REMNANT_SUFFIX,
     RUN_MANIFEST,
     sha256_file,
     slot_rel,
@@ -31,6 +38,8 @@ REPORT_MD = "analysis/report.md"
 # Before the final manifest exists these may be absent, half-published or torn: the analysis
 # writes them, so they are not yet evidence and are ignored rather than failing the retry.
 _PENDING = tuple(p + s for p in (REPORT_JSON, REPORT_MD, FINAL_MANIFEST) for s in ("", ".tmp"))
+# A record of the wrong shape raises one of these when traversed; verification reports it instead.
+_SHAPE_ERRORS = (AttributeError, TypeError, KeyError, IndexError, ValueError)
 
 
 def verify(run_dir: Path, record_path: Path) -> list[str]:
@@ -38,34 +47,46 @@ def verify(run_dir: Path, record_path: Path) -> list[str]:
     run = _load_json(run_dir / RUN_MANIFEST)
     if not isinstance(run, dict):
         return [f"{RUN_MANIFEST} absent or undecodable"]
-    problems: list[str] = []
-    listed = {RUN_MANIFEST: None}
-    try:
-        listed.update(run["daily_manifests"])
-        listed.update(run["run_files"])
-        dailies = {rel: _load_json(run_dir / rel) for rel in run["daily_manifests"]}
-    except (KeyError, TypeError, AttributeError):
+    if not (_str_map(run.get("daily_manifests")) and _str_map(run.get("run_files"))):
         return [f"{RUN_MANIFEST} malformed"]
+    problems: list[str] = []
+    listed: dict[str, Optional[str]] = {RUN_MANIFEST: None}
+    listed.update(run["daily_manifests"])
+    listed.update(run["run_files"])
+    dailies = {rel: _load_json(run_dir / rel) for rel in run["daily_manifests"]}
     for rel, doc in dailies.items():
-        if not isinstance(doc, dict) or not isinstance(doc.get("files"), dict):
+        if not isinstance(doc, dict) or not _str_map(doc.get("files")):
             problems.append(f"{rel} absent or undecodable")
             continue
         listed.update(doc["files"])
-    problems += _final(run_dir, listed)
+    problems += _guarded("final manifest", _final, run_dir, listed)
     problems += _inventory(run_dir, listed)
     problems += _decoding(run_dir, listed)
-    problems += _start_record(run_dir, record_path, run)
-    problems += _voids(run_dir, run)
-    problems += _terminal(run_dir, run)
+    problems += _guarded("start record", _start_record, run_dir, record_path, run)
+    problems += _guarded("voids", _voids, run_dir, run)
+    problems += _guarded("terminal status", _terminal, run_dir, run)
     record = _load_json(record_path)
     slots = record.get("slots", []) if isinstance(record, dict) else []
     days = sorted({str(x)[:10] for x in slots})
     if sorted(run["daily_manifests"]) != [f"manifests/MANIFEST_{d}.json" for d in days]:
         problems.append("daily manifests do not cover exactly the planned days")
     for rel, doc in dailies.items():
-        if isinstance(doc, dict) and isinstance(doc.get("files"), dict):
-            problems += _ledger(run_dir, rel, doc, slots)
+        if isinstance(doc, dict) and _str_map(doc.get("files")):
+            problems += _guarded(f"{rel} ledger", _ledger, run_dir, rel, doc, slots)
     return problems
+
+
+def _guarded(what: str, check: Callable[..., list[str]], *args: Any) -> list[str]:
+    """Run one check; a record of the wrong shape is a problem, never a crash (fail closed)."""
+    try:
+        return check(*args)
+    except _SHAPE_ERRORS as exc:
+        return [f"{what}: malformed evidence ({type(exc).__name__})"]
+
+
+def _str_map(value: object) -> bool:
+    """A JSON object whose keys are all strings."""
+    return isinstance(value, dict) and all(isinstance(k, str) for k in value)
 
 
 def _final(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
@@ -120,6 +141,8 @@ def _decoding(run_dir: Path, listed: dict[str, Optional[str]]) -> list[str]:
 def _records(path: Path) -> list:
     """Parse a file by its suffix. Raises on any decoding failure."""
     data = path.read_bytes()
+    if path.name.endswith(REMNANT_SUFFIX):
+        return [data]  # raw bytes of a torn temp file: kept, not decoded
     if path.name.endswith(".md"):
         return [data.decode("utf-8")]
     if path.name.endswith(".jsonl.gz"):
@@ -152,6 +175,8 @@ def _voids(run_dir: Path, run: dict) -> list[str]:
     problems = []
     if void_inventory(run_dir) != recorded:
         problems.append("void files differ from the inventory recorded at activation")
+    if void_log(run_dir) != recorded:
+        problems.append("void log differs from the inventory recorded at activation")
     if sorted(Path(n).stem for n in recorded) != run.get("voided_start_records"):
         problems.append("voided start records differ from the run manifest")
     if any(not rel.startswith(f"{VOID_DIR}/") for rel in _void_rels(run)) or sorted(
@@ -183,7 +208,9 @@ def _ledger(run_dir: Path, manifest_rel: str, manifest: dict, slots: list) -> li
     if ledger_rel not in manifest["files"] or not isinstance(ledger, dict):
         return [f"{manifest_rel}: ledger {ledger_rel} absent or unlisted"]
     planned = [i for i, s in enumerate(slots) if str(s)[:10] == day]
-    entries = ledger.get("slots", [])
+    entries = ledger.get("slots")
+    if not isinstance(entries, list) or not all(_entry_shaped(e) for e in entries):
+        return [f"{ledger_rel}: malformed ledger entries"]
     problems = []
     if sorted(e.get("slot") for e in entries) != planned:
         problems.append(f"{ledger_rel}: not exactly one status per planned slot")
@@ -192,6 +219,17 @@ def _ledger(run_dir: Path, manifest_rel: str, manifest: dict, slots: list) -> li
     if manifest.get("dependencies") != _dependencies(run_dir, entries):
         problems.append(f"{manifest_rel}: dependencies do not match the slot headers")
     return problems
+
+
+def _entry_shaped(e: object) -> bool:
+    """A ledger entry: int slot, str status, and a str (or absent) file and sha256."""
+    return (
+        isinstance(e, dict)
+        and isinstance(e.get("slot"), int)
+        and not isinstance(e.get("slot"), bool)
+        and isinstance(e.get("status"), str)
+        and all(e.get(k) is None or isinstance(e.get(k), str) for k in ("file", "sha256"))
+    )
 
 
 def _dependencies(run_dir: Path, entries: list) -> dict:
@@ -230,6 +268,8 @@ def _entry(run_dir: Path, ledger_rel: str, files: dict, e: dict) -> list[str]:
         identity = _identity_records(run_dir, head, slot)
     except (OSError, EOFError, ValueError, gzip.BadGzipFile, IndexError):
         return []  # reported by _decoding
+    if not isinstance(head, dict) or not all(isinstance(r, dict) for r in [*identity, *records]):
+        return [f"{where}: malformed slot or identity records"]
     problems = []
     complete = all(r.get("request_status") in _ISSUED for r in records)
     if (status == FILE_COMPLETE) != complete:
@@ -248,7 +288,7 @@ def _identity_records(run_dir: Path, head: dict, slot: int) -> list[dict]:
     if not path.is_file():
         return []
     ident_head, *records = _records(path)
-    return records if ident_head.get("slot") == slot else []
+    return records if isinstance(ident_head, dict) and ident_head.get("slot") == slot else []
 
 
 def _claims_match(run_dir: Path, slot: int, records: list[dict]) -> bool:
@@ -266,7 +306,7 @@ def _claims_match(run_dir: Path, slot: int, records: list[dict]) -> bool:
     return claimed == want_claims and responses == want_responses
 
 
-def _load_json(path: Path):
+def _load_json(path: Path) -> Any:
     try:
         return json.loads(path.read_bytes())
     except (OSError, ValueError):

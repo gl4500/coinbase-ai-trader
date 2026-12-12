@@ -17,13 +17,13 @@ from tools.book_sample.book import (
 TICK = D("0.01")
 
 
-def _body(**kw):
+def _body(**kw: object) -> bytes:
     doc = {"lastUpdateId": 10, "bids": [["99.00", "1"]], "asks": [["100.00", "2"]]}
     doc.update(kw)
     return json.dumps(doc).encode()
 
 
-def test_valid_book_parses_to_decimals():
+def test_valid_book_parses_to_decimals() -> None:
     book = parse_depth(_body())
     assert book.last_update_id == 10
     assert book.bids == [(D("99.00"), D("1"))]
@@ -51,7 +51,7 @@ def test_valid_book_parses_to_decimals():
         json.dumps({"bids": [], "asks": []}).encode(),
     ],
 )
-def test_parse_errors(body):
+def test_parse_errors(body: bytes) -> None:
     assert parse_depth(body) == PARSE_ERROR
 
 
@@ -67,17 +67,17 @@ def test_parse_errors(body):
         {"asks": [["100.005", "1"]]},
     ],
 )
-def test_invalid_books(kw):
+def test_invalid_books(kw: dict) -> None:
     assert classify_book(parse_depth(_body(**kw)), TICK, None) == INVALID_BOOK
 
 
-def test_update_id_going_backwards_is_invalid_and_equal_is_valid():
+def test_update_id_going_backwards_is_invalid_and_equal_is_valid() -> None:
     book = parse_depth(_body(lastUpdateId=10))
     assert classify_book(book, TICK, 11) == INVALID_BOOK
     assert classify_book(book, TICK, 10) == STRUCTURALLY_VALID
 
 
-def test_server_time():
+def test_server_time() -> None:
     assert parse_server_time(b'{"serverTime": 1790000000000}') == 1790000000000
     for bad in (
         b'{"serverTime": true}',
