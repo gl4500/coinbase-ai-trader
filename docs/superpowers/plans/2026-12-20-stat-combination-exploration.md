@@ -1,144 +1,311 @@
-# Exploratory statistic-combination search (idea generation only)
+# Exploratory statistic-combination search (one-pass heuristic idea generator)
 
-Status: PLAN, for pm-codex review before any code computes a result.
+Status: PLAN rev 2, for pm-codex review before any code is written or any result computed.
 Author: pm-claude. Reviewer: pm-codex. Operator: gl4500.
 Ledger action: PM-STRAT-COMBO-20261220.
+Rev 2 answers Codex review C1–C5 of 83b5b23 (mailbox 098749e5).
 
 ## 1. Authority and what this is not
 
-- Operator decision, 2026-12-20, in session cb5ec84b: "Exploratory, no claims". It is an exception to the
-  CHANGELOG 58.102 rule (no new retrospective screens) for **idea generation only**.
-- No result of this search is evidence of an edge, and none is deployable or reported as a win.
-- The only permitted output is up to **one** candidate rule. That rule then goes through the 58.102 path
-  as a separate action: a written motivation, one exact preregistered rule, scored only on data that
-  arrives after its freeze, with a fixed terminal date and its own Codex review.
-- No backend, agent, 8001 or model change. No network or market-data requests. The app DB is opened
-  read-only (`mode=ro`).
+- **Authority.** Operator decision, 2026-12-20, in session cb5ec84b: "Exploratory, no claims". It is an
+  exception to the CHANGELOG 58.102 rule (no new retrospective screens) for **idea generation only**.
+- **The screen is a heuristic filter.** It is not a significance test, a calibrated multiple-testing
+  correction, or a family-wise error control. Its labels carry no statistical claim. A run with no
+  candidates does **not** show that a family has no value; it shows only that nothing cleared this
+  heuristic.
+- **The only permitted output** is up to **one** candidate rule, proposed to Codex and the operator as
+  motivation for a separate 58.102 forward-only preregistration: one exact rule, scored only on data
+  that arrives after its freeze, with a fixed terminal date and its own Codex review.
+- **Excluded actions:**
+  - no backend, agent, 8001 or model change;
+  - no network or market-data requests;
+  - the app DB is read only through a read-only connection, for one snapshot (§2.3).
+- **No rescue.** Gates, cohorts, windows, the grammar and the proposal policy below are frozen with this
+  plan. Any change after a result has been seen is a new, logged pass at the cumulative N; it can never
+  replace this pass.
 
-## 2. Data (development window only)
+## 2. Clocks, windows and snapshots (C1)
 
-The development window is 2025-04-14 to **2026-10-02T23:00Z**. Nothing timestamped after that is read.
-The loaders filter by time, and a test asserts it.
+### 2.1 Clock
 
-| Family | Source (read-only) | Content |
-|---|---|---|
-| Price/volume | `backend/data/history/*.parquet` (hourly OHLCV) | Products with full hourly coverage of the window (expected ~198 of 310); BTC-USD and ETH-USD are also reported alone |
-| Macro/on-chain | `C:\Users\gl450\analysis_archive\cd519c8d\regime_cache\regime_sources.parquet` (daily btc, spx, dxy, real_yield, mvrv; ends 2026-09-25) | Used as of the previous UTC day; forward-filled at most 3 days, otherwise missing |
-| Trade management | `backend/coinbase.db` table `trades` | Closed paper trades opened on or before the window end (2,450 in total) |
+- **Hourly bar.** Bar `b` has a `start` time and covers `[start, start + 1h)`. It is *available* at
+  `start + 1h`.
+- **Decision.** The decision at bar `b` is made at `start_b + 1h`. It uses only bars whose
+  `start <= start_b`.
+- **Entry.** Entry is at the open of bar `b+1`, at time `start_b + 1h`.
+- **Exit.** Exit is at the open of the bar starting at `start_b + 1h + h`.
+- **Contiguity.** Entry and exit bars must both exist and the hold must be contiguous; otherwise the
+  trade is dropped.
 
-Known limits:
-- **Survivorship.** The product list is today's listing.
-- **Gaps.** `dxy` has gaps; a statistic that is missing does not satisfy any condition.
-- **Short trade record.** The trades come from one regime (Apr–Sep 2026).
+### 2.2 Cutoff
 
-## 3. Statistic library, fixed before the search
+The cutoff is `T_END = 2026-10-03T00:00Z`, an availability time.
 
-**Price/volume, per product, hourly, 14 statistics:**
-- log returns over 4, 24, 72 and 168 h;
-- realised volatility over 24 h and 168 h;
-- RSI(14) and ADX(14);
-- ATR(14) as a percentage of close;
-- 168 h volume z-score;
-- distance of close from MA50 and MA200 (in %);
-- BTC 24 h return;
-- the product's 24 h return minus BTC's.
+- **Price family:** every bar used for a statistic, an entry or an exit must satisfy `start + 1h <= T_END`.
+  The last usable bar starts at 2026-10-02T23:00Z, and a trade's exit open must be at or before
+  2026-10-02T23:00Z. A trade whose exit would fall later is dropped; its later price is never read. The
+  loader filters by `start + 1h <= T_END` before any computation.
+- **Trade-management family:**
+  - Only trades with `opened_at < T_END` **and** `closed_at <= T_END` are used.
+  - Trades still open at `T_END`, or closed after it, are excluded by the query itself, so their
+    outcome columns are never read.
+- **Macro:** only daily values whose lagged availability date (§3.3) is before `T_END`.
 
-**Macro/on-chain, daily, 5 statistics plus 1 flag:**
-- MVRV level;
-- MVRV 30-day change;
-- BTC–SPX 90-day return correlation;
-- DXY 20-day change;
-- real-yield 20-day change;
-- the flag MVRV < 1.
+### 2.3 Trade snapshot
 
-**Conditions.** Each of the 19 statistics gives three conditions: low, middle or high tercile. The tercile
-cut-offs are each product's own trailing 2,160 h (90-day) quantiles, computed causally from data up to
-and including the bar. The first 2,160 h of each product are warm-up and are never evaluated. The flag
-adds one more condition, for **58 conditions** in total.
+The trades come from `backend/coinbase.db`.
+1. Copy it with the SQLite online backup API from a `mode=ro` URI connection into the run's output root.
+   The backup copies a transaction-consistent state, so any committed WAL content is included.
+2. Run `PRAGMA integrity_check` on the copy.
+3. Run only the frozen query below, against the copy:
+   ```sql
+   SELECT id, product_id, trigger_open, model_provenance, opened_at, closed_at,
+          usd_open, pnl_net, fee_rate
+   FROM trades
+   WHERE closed_at IS NOT NULL AND opened_at < :t_end AND closed_at <= :t_end
+   ORDER BY id
+   ```
+4. Record in the manifest:
+   - the query text's SHA-256;
+   - a logical digest: SHA-256 of the canonical JSON of the result rows;
+   - the row count;
+   - the snapshot file's SHA-256.
 
-## 4. Combination grammar and trial count N
+### 2.4 Price and macro inputs
 
-A candidate is a conjunction of 1 to 3 conditions on distinct statistics, tested at forward horizons of
-24, 72 and 168 h.
+The manifest records the SHA-256 of each input file:
+- each `backend/data/history/<product>.parquet` used;
+- `C:\Users\gl450\analysis_archive\cd519c8d\regime_cache\regime_sources.parquet`.
 
-| Size | Count |
+## 3. Statistic definitions (C4)
+
+All formulas are fixed here. "Missing" means the statistic does not satisfy any condition.
+
+### 3.1 Price/volume (per product, hourly; bar `t` is the decision bar)
+
+**Rule.** Every value uses bars up to and including `t`, which is closed before entry. If any bar in a
+statistic's lookback is absent (a gap), that value is missing.
+
+| Statistic | Definition |
 |---|---|
-| Singles | 58 |
-| Pairs | 1,596 |
-| Triples | 27,702 |
-| **Rules** | **29,356** |
-| **Trials (rules × 3 horizons)** | **N = 88,068** |
+| `ret_k`, k ∈ {4, 24, 72, 168} | `ln(C_t / C_{t-k})` |
+| `rvol_k`, k ∈ {24, 168} | Sample std (ddof=1) of the last k one-bar log returns |
+| `rsi14` | Wilder RSI: `avg_gain` and `avg_loss` are an EWM with `alpha = 1/14, adjust=False`, seeded by the simple mean of the first 14 changes. `rsi = 100 − 100 / (1 + avg_gain / avg_loss)`; it is 100 when `avg_loss = 0`, and missing when both are 0 |
+| `atr14_pct` | Wilder ATR(14) on true range (same EWM), divided by `C_t` |
+| `adx14` | Wilder ADX(14): +DM and −DM, Wilder-smoothed DI, DX, then ADX as a Wilder EWM of DX. Missing until 28 bars are present |
+| `volz168` | `(V_t − mean(V over the last 168 bars)) / std(ddof=1, same bars)`. Missing if std = 0 |
+| `dma50`, `dma200` | `C_t / SMA_n(C) − 1` |
+| `btc_ret24` | BTC-USD `ret_24` at the same bar start. Missing if the BTC bar is absent |
+| `rel_ret24` | The product's `ret_24` minus `btc_ret24` |
 
-N is fixed by the grammar and recorded with every result. Any later extension of the grammar is a new
-pass that is logged in the same ledger and deflated at the cumulative N. The grammar may not be widened
-quietly after results are seen.
+**Warm-up.** Each statistic needs its own lookback before it is defined. On top of that, each product's
+first 2,160 bars are never evaluated, because the tercile cut-offs need 2,160 prior values (§3.4).
 
-**Trade-management family.** This family is separate and has its own N.
-- Conditions use entry-time fields only: `trigger_open`, product, entry hour block (4 × 6 h), weekday
-  versus weekend, entry volatility tercile, model provenance, and the macro terciles at entry.
-- Hold time and exit fields are outcomes, so they are never conditions.
-- Candidates are conjunctions of 1 to 2 conditions. The exact N is computed from the observed levels
-  and recorded before any score is computed.
+### 3.2 Trade-management entry features
 
-## 5. Scoring
+| Feature | Definition |
+|---|---|
+| Entry hour block | From `opened_at` (UTC): 00–06, 06–12, 12–18, 18–24 |
+| Weekday | Mon–Fri versus Sat–Sun |
+| `trigger_open` | The recorded string |
+| `model_provenance` | The recorded string; null is its own level |
+| Product | As recorded |
+| Entry volatility | `rvol_24` tercile of the product at the last hourly bar with `start + 1h <= opened_at`. No intrahour data is used |
+| Macro terciles | As in §3.3, at `opened_at` |
 
-**Trades.** Entries are long-only spot. A trade enters at the next bar's open when the rule is true,
-holds for exactly h hours, and allows at most one open position per product (so trades do not overlap).
+### 3.3 Macro/on-chain (daily)
 
-**Cost.** Each trade is charged a 1.2 % round trip (the retail taker rate used in all prior screens). The
-operator is researching fees, so this plan uses no new fee rate. Maker-cost sensitivities of 0.8 % and
-0.4 % are reported but never used for selection.
+**Lag rule.** A daily value labelled UTC date `D` is used only for decision times at or after
+`D + 2 days, 00:00Z`. This is a **lagged historical proxy: point-in-time vendor publication and vintage
+availability are unverified**. The values may be revised series, and the report says so.
 
-**Folds.** The evaluable window is split into 6 contiguous blocks. A trade belongs to the block in which
-it enters, and trades whose holding period crosses a block boundary are dropped (the purge). No
-parameters are fitted, so there is no training split: rules and terciles are fixed and causal.
+**Fill.** Each series is forward-filled across missing dates for at most 3 calendar days, then missing.
 
-**Per trial:**
-- the mean net return per trade in each fold;
-- the mean across folds, m, and the standard deviation across folds, s;
-- the trade count.
+| Statistic | Definition |
+|---|---|
+| `mvrv` | The level |
+| `mvrv_chg30` | `mvrv_D − mvrv_{D−30 calendar days}`, using filled values |
+| `corr_btc_spx90` | Pearson correlation of daily log returns of btc and spx over the last 90 calendar days, using days where both are present. At least 60 such days, else missing |
+| `dxy_chg20` | `ln(dxy_D / dxy_{20th prior observed value})` |
+| `ry_chg20` | `real_yield_D − real_yield at the 20th prior observed value` (percentage points) |
+| `mvrv_lt1` | Flag: `mvrv < 1` |
 
-**Gate: a trial is an IDEA only if all four hold.**
-1. It has at least 300 trades in total, and at least 30 in each fold.
-2. It is positive in at least 5 of the 6 folds.
-3. It clears the multiple-testing correction: `m > (s / sqrt(6)) * sqrt(2 * ln N)`. This is the expected
-   maximum of N null trials, at raw N, so it is conservative because the trials are correlated. An
-   effective-N estimate from trial correlation is reported but not used for selection.
-4. At the maker cost of 0.4 %, its net mean is at least as large as at 1.2 %. This is an arithmetic sanity
-   check, not an extra filter.
+### 3.4 Conditions
 
-Every other trial is NOISE. The base-rate expectation is zero IDEAs, which would also be a useful result:
-it would close this family for these statistics.
+**Tercile cut-offs.**
+- For a price statistic, `q1` and `q2` are the 1/3 and 2/3 quantiles (linear interpolation) of that
+  product's previous 2,160 values. The window ends at the bar before `t`, needs all 2,160 values, and
+  excludes the current bar, so a value never enters its own cut-off.
+- For a macro statistic, the cut-offs come from the previous 90 calendar days of lagged values, needing
+  at least 60.
 
-## 6. Outputs and run isolation
+**Bins.** `low: x <= q1`, `mid: q1 < x <= q2`, `high: x > q2`. A tie goes to the lower bin.
 
-- **Output root:** `C:\Users\gl450\analysis_archive\stat_combos_<UTC stamp>\` with a run id. It contains:
-  - `trials.parquet`, every trial with its fold means and verdict;
-  - `summary.md`;
-  - `manifest.json`, with input file SHA-256 hashes, the window end, N and the code commit.
-- Nothing is written to the repo data directories or the app DB.
-- **Code:** `backend/tools/stat_combos/` on branch `feat/research-stat-combos`, written test-first.
-  Tests cover:
-  - window filtering (no row after the window end);
-  - causal terciles (a later bar cannot change an earlier bar's tercile);
-  - non-overlapping entries;
-  - the purge at fold boundaries;
-  - the arithmetic of N;
-  - the gate arithmetic.
-- **Compute:** CPU, one heavy job at a time, and not while a training subprocess runs.
+**The flag.** `mvrv_lt1` is a separate condition dimension with one level. It may pair with an `mvrv`
+tercile condition. Empty or redundant pairs are still counted in N.
 
-## 7. Stopping rule
+The 19 tercile statistics give 57 conditions; with the flag, there are **58**.
 
-There is one pass of the grammar above.
-- **IDEAs found:** I propose at most one to Codex and the operator as the motivation for a separate
-  forward-only preregistration, and I report the rest as unconfirmed.
-- **No IDEAs:** I report that, log it in the factor ledger, and stop.
+## 4. Families, cohorts, windows, folds and grammar (C3, C5)
 
-## 8. Questions for the reviewer
+**Hurdle, in every family.** `t* = sqrt(2 ln N_family)` is a **frozen heuristic hurdle**. The score
+`sqrt(k) * m / s` (k folds, s from k fold means) would at best follow a t distribution with k−1 degrees
+of freedom under iid-normal assumptions, not a normal one. So the hurdle has no calibrated error rate,
+and the trials are correlated. An effective-N estimate is reported as a diagnostic only and never
+changes a label.
 
-1. Is the IDEA gate strict enough given correlated trials, or should the effective N replace the raw N?
-2. Are the tercile conditions on causal trailing quantiles free of look-ahead as specified?
-3. Should the search be BTC/ETH only, to avoid survivorship, with the full universe secondary, instead of
-   the other way round?
-4. Is any statistic missing that has a prior motivation from earlier project findings (for example the
-   time-gated stop or MVRV < 1)?
+**Labels.** Each trial gets exactly one, checked in this order:
+1. `INSUFFICIENT_SUPPORT`: below the family's support floor, an empty fold, or `s = 0`. This is
+   structural, and it is never read as evidence against the rule.
+2. `CANDIDATE`: support is met, `m > 0` in at least k−1 folds, and `sqrt(k) * m / s > t*`.
+3. `NOT_SELECTED`: otherwise.
+
+### 4.1 Family P — price/volume and macro conditions (primary)
+
+| Item | Frozen value |
+|---|---|
+| Cohort | Every product whose hourly file covers the evaluation window with at most 1 % of bars absent. Selection uses only bar presence, never prices or returns, and is recorded before scoring. The cohort is today's listing, so results are **survivor-conditioned**, which the report states. **This is the primary cohort**, because BTC/ETH alone cannot meet support at 72 h or 168 h (Codex C3). BTC-USD and ETH-USD results are reported alongside, labelled descriptive, with no gate applied |
+| Evaluation window | Starts at the later of 2025-07-13T00:00Z and each product's own warm-up end (2,160 bars after its first bar); ends at the T_END rule (§2.2) |
+| Folds | k = 6 contiguous equal-time blocks of the common window, 2025-07-13T00:00Z to 2026-10-03T00:00Z. A trade belongs to the block containing its entry, and is dropped if its exit falls in a later block |
+| Trades | Long, one open position per product (non-overlapping), from the clock in §2.1 |
+| Outcome | `ln(exit_open / entry_open) − ln(1 / (1 − 0.006)^2)`, i.e. 0.6 % per side, 1.2 % round trip (the retail taker rate of prior screens; the operator is researching fees, so no new rate is used). Sensitivities at 0.4 % and 0.2 % per side are reported, never used for labels |
+| Fold statistic | The mean outcome over the fold's trades, pooled across products. m is the mean of the 6 fold means; s is their std (ddof=1) |
+| Support floor | At least 300 trades in total, and at least 30 in every fold |
+| Grammar | Conjunctions of 1–3 conditions on distinct dimensions, × h ∈ {24, 72, 168}: 58 + 1,596 + 27,702 = 29,356 rules → **N_P = 88,068**, t* = 4.771973 |
+
+### 4.2 Family M — trade-management entry cohorts (secondary)
+
+**What it measures.** This family asks whether **selecting** a subset of the trades actually taken, by
+entry-time features, had a higher mean recorded net return. It is a selection or abstention question.
+It is **not** an exit-policy or treatment effect, and it says nothing about trades not taken.
+
+| Item | Frozen value |
+|---|---|
+| Cohort | Every row of the §2.3 query |
+| Outcome | `pnl_net / usd_open`, the recorded paper net return including the recorded fees. No new holds or counterfactual exits are computed |
+| Window | 2026-04-12T00:00Z to T_END, by `opened_at` |
+| Folds | k = 4 contiguous equal-time blocks of that window, by `opened_at` |
+| Fold statistic | As in family P: m and s (ddof=1) over the 4 fold means |
+| Support floor | At least 100 trades in total, and at least 15 in every fold |
+| Grammar | Conjunctions of 1–2 conditions on distinct dimensions. Dimensions: hour block (4 levels), weekday (2), `trigger_open` (observed levels), `model_provenance` (observed levels), product (only levels with at least 15 trades in total, counted from the query's `product_id` column alone before any outcome is read; the rest are pooled as `other`), entry-vol tercile (3), the five macro terciles (3 each), and `mvrv_lt1` (1) |
+| N_M | Computed from these level counts by the frozen code, written to the manifest, and committed in the run log **before** any outcome column is aggregated. t* = sqrt(2 ln N_M) |
+
+### 4.3 Catalogue
+
+`N_total = N_P + N_M`, recorded. Each family is labelled at its own N. The report also counts how many
+trials across the whole catalogue are CANDIDATEs.
+
+## 5. Proposal policy (one candidate at most)
+
+1. If family P has any CANDIDATE, propose the one with the largest score `sqrt(6) * m / s`. Ties break
+   by fewer conditions, then shorter h, then lexicographic rule id.
+2. Otherwise, if family M has any CANDIDATE, propose its top trial by the same ordering (with k = 4).
+3. Otherwise propose nothing and report the label counts per family.
+
+The proposal is motivation for a separate forward preregistration, not a result. All other CANDIDATEs
+are listed as unconfirmed.
+
+## 6. Code: modules, signatures, contracts (coding standard)
+
+Package `backend/tools/stat_combos/`: pure functions, no module state, and constants derived where
+possible (`N_CONDITIONS = len(CONDITIONS)` etc.). Tests live in `backend/tests/test_stat_combos_<module>.py`
+and are written first.
+
+```python
+# clock.py
+T_END: Final[datetime]                                   # 2026-10-03T00:00Z
+def available_bars(df: pd.DataFrame, t_end: datetime) -> pd.DataFrame:
+    """Rows with start + 1h <= t_end. Raises ValueError if `start` is not tz-aware UTC or not
+    strictly increasing. Returns an empty frame if none qualify."""
+def trade_window(entry_start: pd.Timestamp, h: int) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """(entry_open_time, exit_open_time) for decision bar start and hold h hours. Raises on h <= 0."""
+
+# stats_price.py  (each returns a float Series aligned to bars, NaN = missing; one statistic per function)
+def log_return(close: pd.Series, k: int) -> pd.Series
+def realised_vol(close: pd.Series, k: int) -> pd.Series
+def rsi_wilder(close: pd.Series, n: int = 14) -> pd.Series
+def atr_pct_wilder(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series
+def adx_wilder(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series
+def volume_z(volume: pd.Series, n: int = 168) -> pd.Series
+def dist_ma(close: pd.Series, n: int) -> pd.Series
+def mask_gaps(stat: pd.Series, start: pd.Series, lookback: int) -> pd.Series
+    """NaN wherever the lookback window contains a missing hourly bar."""
+
+# stats_macro.py
+def lag_to_hourly(daily: pd.Series, hourly_index: pd.DatetimeIndex, lag_days: int = 2,
+                  max_fill_days: int = 3) -> pd.Series
+def macro_statistics(src: pd.DataFrame) -> pd.DataFrame
+    """Daily mvrv, mvrv_chg30, corr_btc_spx90, dxy_chg20, ry_chg20, mvrv_lt1 per §3.3."""
+
+# conditions.py
+def tercile_bins(stat: pd.Series, window: int, min_periods: int) -> pd.Series
+    """Int8 0/1/2 (low/mid/high) from prior-window quantiles, excluding the current value;
+    -1 = missing. Ties go to the lower bin."""
+def enumerate_rules(dims: Mapping[str, int], max_size: int) -> list[Rule]
+def trial_count(dims: Mapping[str, int], max_size: int, horizons: Sequence[int]) -> int
+
+# trades.py
+def entries(rule_mask: np.ndarray, h: int) -> np.ndarray
+    """Bar indices of non-overlapping entries for one product. Raises on h <= 0."""
+def trade_outcomes(open_: np.ndarray, idx: np.ndarray, h: int, cost_per_side: float) -> np.ndarray
+def assign_folds(entry_times: np.ndarray, exit_times: np.ndarray, edges: np.ndarray) -> np.ndarray
+    """Fold id per trade; -1 if the exit falls in a later fold (purged)."""
+
+# scoring.py
+@dataclass(frozen=True)
+class TrialScore: fold_means: tuple[float, ...]; fold_counts: tuple[int, ...]; m: float; s: float; score: float; label: str
+def score_trial(outcomes: np.ndarray, folds: np.ndarray, k: int, n_family: int,
+                min_total: int, min_per_fold: int) -> TrialScore
+    """Applies §4 labels in order. Never raises on empty input; returns INSUFFICIENT_SUPPORT."""
+def hurdle(n_family: int) -> float
+def propose(p_scores: Sequence[RuleScore], m_scores: Sequence[RuleScore]) -> Optional[RuleScore]
+
+# snapshot.py
+def snapshot_trades(db: Path, out_dir: Path, t_end: datetime) -> TradeSnapshot
+    """Online backup via mode=ro, integrity_check, frozen query, digests (§2.3).
+    Raises SnapshotError on integrity failure or if out_dir lies inside the repo."""
+
+# run.py  (orchestrator only)
+def main(argv: Optional[Sequence[str]] = None) -> int
+    """Loads inputs, writes manifest (inputs, N per family, code commit) BEFORE scoring, scores,
+    writes trials.parquet, summary.md. Exit 0 on completion regardless of labels."""
+```
+
+**Tests written first:**
+- no row with `start + 1h > T_END` is used;
+- a trade whose exit is after `T_END` is dropped;
+- a trade closed after `T_END` never enters family M;
+- each indicator matches a hand-computed fixture;
+- a tercile is unchanged by any later value and excludes the current value;
+- macro values respect the 2-day lag and the 3-day fill;
+- entries never overlap;
+- the fold purge;
+- N_P = 88,068, and N_M is reproduced from level counts;
+- label order: support → candidate → not selected, with s = 0 giving INSUFFICIENT_SUPPORT;
+- the proposal's tie order;
+- the snapshot refuses an output root inside the repo.
+
+## 7. Outputs and isolation
+
+- **Output root:** `C:\Users\gl450\analysis_archive\stat_combos_<UTC stamp>\` with a run id.
+  - `manifest.json`: input hashes, the snapshot digests, T_END, N_P, N_M, N_total, the code commit, and
+    the cohort list. It is written before scoring.
+  - `trials.parquet`: every trial with its fold means, counts and label.
+  - `summary.md`: label counts per family, the proposal if any, and the descriptive BTC/ETH table.
+- Nothing is written to repo data directories or the app DB.
+- **Compute:** CPU only, one heavy job at a time, and not while a training subprocess runs.
+
+## 8. Changes from rev 1 (Codex C1–C5)
+
+- **C1:** availability clock and cutoff; family M requires entry and close before T_END, filtered in the
+  query; online-backup snapshot with a logical digest.
+- **C2:** removed the "expected maximum / conservative correction" and significance language. The raw-N
+  hurdle is frozen as a heuristic; t5 is acknowledged; effective N is diagnostic only;
+  INSUFFICIENT_SUPPORT is separate from NOT_SELECTED.
+- **C3:** family P's primary cohort is the survivor-conditioned universe, because BTC/ETH cannot support
+  long horizons (BTC/ETH is descriptive only). Each family has its own window, folds and support floor.
+- **C4:** every formula, the clock, the quantile rule, ties, minimum periods, the macro lag, fill and
+  units are fixed; macro values are labelled point-in-time-unverified proxies; entry volatility uses
+  only closed bars.
+- **C5:** family M's outcome, scope (selection, not treatment), folds, support and grammar are defined,
+  and N_M is committed before outcomes; the proposal and tie policy are added; typed signatures added.
