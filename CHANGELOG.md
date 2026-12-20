@@ -7,6 +7,37 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-20 - Exploratory statistic-combination search (idea generation only, not yet run)
+
+- New offline package `backend/tools/stat_combos/` implementing the plan
+  `docs/superpowers/plans/2026-12-20-stat-combination-exploration.md` (Codex-approved at f1d36a8).
+  Operator decision 2026-12-20: an exploratory exception to the 58.102 rule for idea generation only;
+  no result is evidence, and at most one candidate may go to a separate forward-only preregistration.
+- Family P: 19 causal tercile statistics plus the MVRV < 1 flag, conjunctions of 1-3 at 24/72/168 h
+  (N = 88,068) over the survivor-conditioned universe on a dense hourly grid. Endpoint-only
+  scorability; admission does not depend on scorability or folds; Wilder state reseeds at gaps; six
+  purged blocks; frozen heuristic hurdle sqrt(2 ln N) with no calibrated error rate.
+- Family M: selection among taken paper trades by entry-time features, from a read-only online-backup
+  snapshot; eligibility on strictly parsed UTC instants; outcome columns fetched only for eligible
+  ids after N_M is fixed and written to the manifest.
+- No backend, agent, 8001 or model change; no network. The search itself has not run: it waits for
+  Codex approval of the code at an exact head.
+- Codex review fixes (PR #138 at 6cbe85b, R1-R3): R1 the history loader validates source order as
+  stored and rejects (records) a file with unsorted, duplicate or off-hour starts instead of repairing
+  it; an invalid BTC-USD history stops the run. R2 every family-P rule, macro-only rules included,
+  is ineligible for the first 2,160 slots after a product's first bar. R3 the manifest hashes every
+  history file read, from the same bytes that are parsed.
+- Codex re-review fix (PR #138 at 2525713, R4): the macro file is likewise read once and its manifest
+  digest is taken from the same bytes that are parsed.
+- Family-M second pass (amendment A1 rev 2, plan approved at 99fab5a): `tools/stat_combos/pass2.py`
+  scores family M on `(pnl - 0.006 * (usd_open + usd_close)) / usd_open`, the app's round-trip fee
+  formula at the operator-chosen hypothetical 0.6 %/side (0.9 %, 0.4 % and 0.2 % reported only). It
+  reuses pass 1's archived snapshot (SHA-256, Q1 digest, eligible count and exclusions must match),
+  excludes `close_trade` fallback rows (trigger `UNKNOWN` and identical open/close text) before N_M,
+  writes a row-level design digest and the manifest before any outcome, and never writes the archive.
+- Codex review fix (PR #139 at 5c32276, M2-R1): the second pass refuses an output root equal to or
+  inside the pass-1 archive, before anything is created; `copy_verified_snapshot` refuses the same.
+
 ### 2026-12-05 - Binance.US book-cost sample collector: cost, book and identity checks (Round 9 item 2)
 
 - New package `backend/tools/book_sample/` (imports nothing from the app; no network in tests),
@@ -117,6 +148,26 @@ Format: reverse-chronological by session date.
 - Not lane isolation: global hooks still launch the bridge everywhere and MCP access is
   unchanged. Takes effect for hooks on their next run after main updates; the running
   coordinator keeps the old fallback until an operator-authorised restart.
+
+### 2026-12-01 - Docs: run the pinned tools, not PATH (SWCFG-D12)
+
+- `AGENTS.md` (Local pre-commit hooks) now says how to run ruff, ruff-format and bandit at their pinned
+  revs through `.hook-venv` with `PRE_COMMIT_HOME`, which interpreter runs the backend tests and the
+  session bridge, and records two observations: the bandit hook is built from the 1.8.3 source commit but
+  reports version `2026.11.16.dev1`, and the hook tooling runs Python 3.14.3 while CI runs 3.11.
+  Rebuilding it is left to operator authorization. Docs only.
+
+### 2026-12-01 - CI: pin every workflow action to a full commit SHA (SWCFG-D7)
+
+- `ci.yml`, `codeql.yml` and the `setup-backend` composite action now reference each remote action by
+  the full commit SHA its major tag pointed to on 2026-12-01, with the exact release in a comment
+  (31 refs; `snyk.yml` was already pinned). No version changes: each SHA is the commit the existing
+  `@vN` tag resolved to, verified with `gh api`.
+- `tools/ci/test_workflows.py` now checks every remote `uses:` in every workflow (`.yml` and `.yaml`) and every
+  local composite action (`action.yml`/`action.yaml`, any depth under `.github/actions`), with fixtures proving
+  each location is found and an unpinned ref rejected (Codex PR134 R1). Previously it checked only
+  `snyk.yml`. Local `./` actions are excluded (they are this repo's own code).
+- Dependabot or a manual bump must now update SHAs; a moved major tag no longer changes CI silently.
 
 ### 2026-11-28 - Refresh the per-fold policy evidence proposal (C2, PR #68)
 
