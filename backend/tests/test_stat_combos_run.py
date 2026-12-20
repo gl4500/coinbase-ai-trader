@@ -216,3 +216,25 @@ def test_macro_only_rule_cannot_enter_before_a_late_listing_warms_up(inputs: Run
     rows = score_rules(panel, [(("mvrv", 0),)], (24,), 10, 1, 1)
     first_entry_slot = 2160
     assert rows[0]["attempts"] <= (len(start) - first_entry_slot) // 24 + 1
+
+
+def test_manifest_records_the_macro_bytes_actually_parsed(
+    inputs: RunConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from tools.stat_combos import run as run_mod
+
+    original = hashlib.sha256(inputs.macro_path.read_bytes()).hexdigest()
+    real = run_mod.macro_statistics
+
+    def swap_then_compute(src: pd.DataFrame) -> pd.DataFrame:
+        replaced = pd.read_parquet(inputs.macro_path)
+        replaced["mvrv"] = replaced["mvrv"] + 100
+        replaced.to_parquet(inputs.macro_path)
+        return real(src)
+
+    monkeypatch.setattr(run_mod, "macro_statistics", swap_then_compute)
+    run_dir = execute(inputs)
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["inputs"][str(inputs.macro_path)] == original

@@ -82,7 +82,9 @@ def execute(cfg: RunConfig) -> Path:
         raise ValueError(f"BTC-USD history missing or invalid: {history.rejected.get('BTC-USD')}")
     grids = history.grids
     cohort = _cohort(grids)
-    macro_bins = macro_condition_bins(macro_statistics(pd.read_parquet(cfg.macro_path)))
+    macro_bytes = cfg.macro_path.read_bytes()
+    macro_digest = hashlib.sha256(macro_bytes).hexdigest()
+    macro_bins = macro_condition_bins(macro_statistics(pd.read_parquet(io.BytesIO(macro_bytes))))
     frames = {p: product_frame(grids[p], grids["BTC-USD"], macro_bins) for p in cohort}
     panel = family_p_panel(frames, cfg)
     copy = backup_db(cfg.db_path, run_dir)
@@ -90,7 +92,7 @@ def execute(cfg: RunConfig) -> Path:
     feats, m_dims, m_codes = encode_features(meta.cohort, _vol_bins(grids, meta.cohort), macro_bins)
     n_p = trial_count(cfg.dims, cfg.max_size, cfg.horizons)
     n_m = trial_count(m_dims, M_MAX_SIZE, (0,))
-    manifest = _manifest(cfg, cohort, history, meta, m_dims, m_codes, n_p, n_m, copy)
+    manifest = _manifest(cfg, cohort, history, macro_digest, meta, m_dims, m_codes, n_p, n_m, copy)
     _write_json(run_dir / "manifest.json", manifest)
     _log(log, "MANIFEST_WRITTEN", n_p=n_p, n_m=n_m)
     outcomes = load_outcomes(copy, meta.cohort["id"].tolist())
@@ -235,6 +237,7 @@ def _manifest(
     cfg: RunConfig,
     cohort: Sequence[str],
     history: LoadedHistory,
+    macro_digest: str,
     meta: Metadata,
     m_dims: Mapping[str, int],
     m_codes: Mapping[str, list[str]],
@@ -249,7 +252,7 @@ def _manifest(
         "t_end": T_END.isoformat(),
         "p_start": P_START.isoformat(),
         "m_start": M_START.isoformat(),
-        "inputs": {**history.digests, str(cfg.macro_path): _sha(cfg.macro_path)},
+        "inputs": {**history.digests, str(cfg.macro_path): macro_digest},
         "rejected_histories": history.rejected,
         "snapshot": {
             "file_sha256": _sha(copy),

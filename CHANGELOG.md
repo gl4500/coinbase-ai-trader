@@ -27,6 +27,8 @@ Format: reverse-chronological by session date.
   it; an invalid BTC-USD history stops the run. R2 every family-P rule, macro-only rules included,
   is ineligible for the first 2,160 slots after a product's first bar. R3 the manifest hashes every
   history file read, from the same bytes that are parsed.
+- Codex re-review fix (PR #138 at 2525713, R4): the macro file is likewise read once and its manifest
+  digest is taken from the same bytes that are parsed.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 
