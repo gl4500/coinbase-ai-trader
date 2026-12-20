@@ -38,6 +38,104 @@ Format: reverse-chronological by session date.
 - Codex review fix (PR #139 at 5c32276, M2-R1): the second pass refuses an output root equal to or
   inside the pass-1 archive, before anything is created; `copy_verified_snapshot` refuses the same.
 
+### 2026-12-05 - Binance.US book-cost sample collector: cost, book and identity checks (Round 9 item 2)
+
+- New package `backend/tools/book_sample/` (imports nothing from the app; no network in tests),
+  built test-first against PROTOCOL_DRAFT_v5 (SHA-256 `c9854365…`, Codex design APPROVE).
+- `cost.py`: effective LOT_SIZE/MARKET_LOT_SIZE filters (a zero maxQty/stepSize disables a limit
+  only when substantiated for that filter and field, else `FILTER_UNRESOLVED`), budget walk with `DEPTH_EXHAUSTED` censoring (B1), round-down,
+  `QTY_ZERO` (B2), quantity filters, both-leg re-walk, two-leg notional proxy, Decimal cost split.
+- `book.py` (§5): depth/time parsing (typed JSON, finite Decimals > 0, non-bool ids) and the
+  single-book checks (empty side, duplicates, ordering, crossed, tick multiple, update id).
+- `identity.py` (§2): exchangeInfo pair-day checks (status, assets, tick, lot filters, typed
+  notional filters; per-filter, per-field zero semantics from the seal).
+- `admission.py` (§3, §3a-§3c): relative start rule, 1,344-slot list, countersigned start-record
+  verification, once-only first activation (`activation.json` exclusive create, fsynced before any
+  request), per-slot admission (EARLY/LATE/end/duplicate/abort/cooldown/ABORTED_BINDING), voids keyed
+  to the start-record SHA and same-seal replacement. `state.py` (atomic `state.json`, corrupt =
+  abort, never reinitialised) and `durable.py` (exclusive create, atomic replace).
+- `runner.py` (§3e, §4, §5): one firing under an OS file lock: corrupt state = `ABORTED_STATE`;
+  per-request claims (exclusive, fsynced before the send, never re-sent); every response persisted
+  before the next request; first 418/429 stops the slot (`NOT_REQUESTED` with reason); 418 =
+  `ABORTED_BAN`; 429 = `Retry-After` cooldown (delta-seconds or HTTP-date; unusable =
+  `ABORTED_RATE_UNSPECIFIED`; third in a UTC day = `ABORTED_RATE`); daily identity in the day's first
+  admitted firing; slot and identity gzip JSONL files published without replace (collision =
+  `ABORTED_EVIDENCE`); crash recovery rebuilds a slot from claims and responses
+  (`INTERRUPTED_UNKNOWN`, `NOT_REQUESTED(INTERRUPTED)`, `FILE_PARTIAL`) through the same code path as a
+  normal finish; run log. `HttpTransport` (api.binance.us only, redirects not followed) is never used in tests.
+- `ledger.py` (§4): day close (in every firing, or `close_days`) gives each planned slot exactly one
+  status: unrecorded slots become `MISSED`, or `AFTER_ABORT` after the last runner-recorded slot of an
+  aborted run, saved to state before the ledger is published so a late firing cannot change them;
+  `ledger_<day>.json` and `MANIFEST_<day>.json` (inventory, SHA-256s, slot -> identity dependencies)
+  published without replace and deterministic, so a crash between them republishes identical bytes.
+  `seal` (after the fixed end) writes `MANIFEST_RUN.json` (daily manifests, start record, seal/code/config
+  SHAs, terminal status, run files, voids); after it a firing writes nothing. `activation.json` now records
+  the void inventory (name -> SHA) so a void edited or deleted before the seal is still detected.
+- `verify.py` (§4): fail-closed verifier: unlisted extra, listed-but-absent, hash mismatch, undecodable
+  record, file plus non-file status, issued slot with non-file status, missing planned slot or day,
+  `FILE_*` status vs its records, start-record and activation binding, void inventory, terminal status.
+  `_publish` moved to `durable.publish_new`.
+- `classify.py` (§5, §6): every planned (slot, pair) from the sealed evidence, classes in table order
+  (`NO_RECORD` with the slot status, `NOT_REQUESTED` with the stop reason, `INTERRUPTED`, `RATE_LIMITED`,
+  `HTTP_ERROR`, `PARSE_ERROR`, `IDENTITY_FAIL` per pair-day incl. `INTERRUPTED`/`RATE_LIMITED`/`HTTP_ERROR`
+  identity requests, `INVALID_BOOK` incl. update id below the pair's last valid one); flags on valid books
+  only (`SLOW`, `CLOCK_SKEW` vs the `/time` request's own wall midpoint, `TIME_UNAVAILABLE`, `CLOCK_JUMP`,
+  `UNPAIRED` second pass); costs at $100/$500/$1,500; latency, skew and `X-MBX-USED-WEIGHT-1M` kept.
+- `decide.py` (§6): observed and conservative-sensitivity series (+inf for every non-cost outcome),
+  nearest-rank quantiles, coverage (overall and per UTC weekday, exact denominators), decision table at
+  $500 in order (INDETERMINATE / FAIL > 46 bp / PASS <= 11 bp both series / INDETERMINATE / INCONCLUSIVE).
+- `report.py` (§7): `run_analysis` verifies the sealed run, classifies, decides and publishes
+  `analysis/report.json` + `report.md` and `MANIFEST_FINAL.json` (run-manifest SHA, output SHAs, decision),
+  all deterministic and without replace (a rerun is a no-op; different bytes = collision). A failed
+  verification gives INDETERMINATE with the problems and no statistics; classification never runs.
+  Per pair x size: class/status/reason/flag/cost-status counts, coverage per day and weekday, median/p90/
+  p99/max for observed, sensitivity, timing-qualified and paired series, spread/impact, UTC-hour and
+  weekday/weekend splits, 20 worst, residual cash; latency, skew and used weight; separate fee line
+  (absent until the taker rate is re-captured); the §8 unmeasured list and the claim limit.
+  `verify.py` inventories the final manifest's analysis outputs and checks its run-manifest SHA.
+- Pre-review fixes (fresh-agent review of e19fbfb): `exclusive_write` is temp + link (a file is
+  complete or absent); recovery handles unlinked temp files (see R5 below) and treats an empty
+  claim directory as never claimed; `seal` is idempotent and re-checked under the lock, and lock
+  contention goes to non-evidence `lock_contention.jsonl`, so nothing changes a sealed run; `seal` after
+  the end also covers terminal aborts with unclosable days or corrupt state (`unclosed_days`, report
+  INDETERMINATE); the verifier cross-checks claims and responses against slot and identity records, runs
+  the full start-record check and checks manifest dependencies, and ignores pending analysis outputs
+  until the final manifest exists, so a crash mid-analysis no longer publishes a false INDETERMINATE;
+  `state.abort_slot` places AFTER_ABORT; report splits carry spread/impact and notional counts; the
+  taker fee is required at analysis; CLOCK_JUMP includes the slot's identity request; an exception's
+  HTTP_ERROR reason is its class.
+- Codex review fixes (PR #136 at fd66296, CHANGES REQUESTED R1-R6):
+  R1 a market-applicable notional bound that is missing (`MIN_NOTIONAL` without `minNotional`, or
+  `NOTIONAL` without its min or max while that flag is true) is `NOTIONAL_PROXY_UNRESOLVED` (+inf), never
+  a finite cost; R2 recovery reads claims and responses through strict typed readers, and an undecodable
+  or wrong-shape pending record aborts the run (`ABORTED_EVIDENCE`, path logged) with its bytes untouched
+  and no further sends, so the fixed-end seal and an INDETERMINATE report still follow (a `null` claim was
+  previously read as never requested); R3 the verifier validates manifest, ledger, slot and identity
+  shapes and reports a malformed record as a problem instead of raising, so `run_analysis` publishes
+  INDETERMINATE; R4 each void is also logged with its SHA-256 in `void_log.jsonl` (sealed as a run
+  file), a void lost or changed before a replacement activates refuses it (`REFUSED_VOID_HISTORY`), and
+  the verifier checks the log against the activation inventory; R5 recovery no longer deletes torn temp
+  files: their bytes are kept in `recovery/<path>.<sha256>.remnant` (sealed, read as raw bytes, never as
+  a committed record, so the request stays `INTERRUPTED_UNKNOWN` and is not re-sent), and only a temp
+  whose committed file holds identical bytes is removed (`TMP_REDUNDANT`); R6 every signature in the
+  package and its tests is fully annotated.
+- Codex re-review fixes (PR #136 at 1161703, R7-R8): R7 one complete request-record schema
+  (`runner.request_record_ok`: exact keys per status, fixed URL per name, ISO wall times, integer
+  monotonic times, header pairs, strict base64 body matching its SHA-256, exception shape) is checked by
+  recovery before a slot is finalised (else ABORTED_EVIDENCE, no sends) and independently by the verifier
+  on every sealed slot and identity record, so a record classification cannot read never verifies; R8 the
+  verifier reconciles the run log's `TMP_QUARANTINED` events with the files in `recovery/` both ways (a
+  remnant lost or edited before or after the seal fails) and checks each `TMP_REDUNDANT` committed file.
+- Codex re-review fixes (PR #136 at da74b4d, R9-R10): R9 every wall, scheduled and claim time must be
+  ISO-8601 with a zero UTC offset (naive, date-only or other-offset values are corrupt evidence, never
+  repaired) on the recovery and verifier paths, and `run_analysis` turns any classification or statistics
+  error on verified evidence into a statistics-free INDETERMINATE (`analysis failed on verified evidence`);
+  R10 a temp copy of the in-place-replaced `state.json` is always quarantined, never `TMP_REDUNDANT`, so
+  later legitimate state updates cannot fail verification.
+- Tests: `backend/tests/test_book_sample_{cost,book,identity,admission,runner,ledger,verify,classify,decide,report}.py` (R1, B1, B2 fixtures,
+  the Codex v3/v5 admission list and the v5 crash/stop/past-window list included).
+- Authorises no market-data request; collection still needs the seal and operator authorisation.
+
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 
 - `hooks.in_scope(cwd, root)` no longer admits the bare home directory, so home-cwd lanes
