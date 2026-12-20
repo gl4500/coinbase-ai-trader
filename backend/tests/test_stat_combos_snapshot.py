@@ -190,3 +190,133 @@ def test_snapshot_is_a_single_self_contained_file(tmp_path: Path) -> None:
     mode = sqlite3.connect(copy).execute("PRAGMA journal_mode").fetchone()[0]
     assert mode == "delete"
     assert not copy.with_name(copy.name + "-wal").exists()
+
+
+# --- Amendment A1 (family-M second pass) ------------------------------------------------------
+
+
+def test_gross_outcome_subtracts_the_round_trip_fee_on_both_notionals() -> None:
+    from tools.stat_combos.snapshot import gross_outcome_return
+
+    ret, reason = gross_outcome_return(100.0, 110.0, 10.0, 0.006)
+    assert reason is None
+    assert ret == pytest.approx((10.0 - 0.006 * 210.0) / 100.0)
+
+
+@pytest.mark.parametrize(
+    "usd_open,usd_close,pnl,reason",
+    [
+        (None, 100.0, 1.0, "null_outcome"),
+        (100.0, None, 1.0, "null_outcome"),
+        (100.0, 100.0, None, "null_outcome"),
+        (100.0, 100.0, float("nan"), "nonfinite_outcome"),
+        (100.0, "100", 1.0, "nonfinite_outcome"),
+        (True, 100.0, 1.0, "nonfinite_outcome"),
+        (0.0, 100.0, 1.0, "nonpositive_denominator"),
+        (100.0, -1.0, 1.0, "negative_close"),
+    ],
+)
+def test_gross_outcome_validity_reasons(
+    usd_open: object, usd_close: object, pnl: object, reason: str
+) -> None:
+    from tools.stat_combos.snapshot import gross_outcome_return
+
+    assert gross_outcome_return(usd_open, usd_close, pnl, 0.006) == (None, reason)
+
+
+@pytest.mark.parametrize(
+    "trigger,opened,closed,expected",
+    [
+        ("UNKNOWN", "2026-06-01T10:00:00+00:00", "2026-06-01T10:00:00+00:00", True),
+        ("UNKNOWN", "2026-06-01T10:00:00+00:00", "2026-06-01T11:00:00+00:00", False),
+        ("SCAN", "2026-06-01T10:00:00+00:00", "2026-06-01T10:00:00+00:00", False),
+        ("UNKNOWN", "2026-06-01T10:00:00Z", "2026-06-01T10:00:00+00:00", False),
+        ("UNKNOWN", None, None, False),
+    ],
+)
+def test_fallback_entry_needs_unknown_trigger_and_identical_timestamp_text(
+    trigger: object, opened: object, closed: object, expected: bool
+) -> None:
+    from tools.stat_combos.snapshot import is_fallback_entry
+
+    assert is_fallback_entry(trigger, opened, closed) is expected
+
+
+def _db_a1(tmp_path: Path) -> Path:
+    path = tmp_path / "a1.db"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE trades (id INTEGER PRIMARY KEY, product_id TEXT, trigger_open TEXT,"
+        " model_provenance TEXT, opened_at TEXT, closed_at TEXT, usd_open REAL, usd_close REAL,"
+        " pnl REAL, pnl_net REAL, fee_rate REAL)"
+    )
+    t, t2 = "2026-06-01T10:00:00+00:00", "2026-06-01T12:00:00+00:00"
+    rows = [
+        (1, "BTC-USD", "SCAN", "xgb", t, t2, 100.0, 110.0, 10.0, None, None),
+        (2, "BTC-USD", "UNKNOWN", None, t2, t2, 50.0, 50.0, -1.0, None, None),  # fallback
+        (3, "BTC-USD", "UNKNOWN", "xgb", t, t2, 100.0, 90.0, -10.0, None, None),  # partial
+        (4, "BTC-USD", "SCAN", "xgb", t2, t2, 100.0, 100.0, 0.0, None, None),  # partial
+        (
+            5,
+            "BTC-USD",
+            "SCAN",
+            "xgb",
+            "2026-11-01T00:00:00+00:00",
+            None,
+            1.0,
+            None,
+            None,
+            None,
+            None,
+        ),
+    ]
+    con.executemany("INSERT INTO trades VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    return path
+
+
+def test_split_fallback_removes_only_rows_meeting_both_conditions(tmp_path: Path) -> None:
+    from tools.stat_combos.snapshot import split_fallback
+
+    copy = backup_db(_db_a1(tmp_path), tmp_path / "out")
+    meta = load_metadata(copy, M_START, T_END)
+    split = split_fallback(copy, meta)
+    assert split.fallback_ids == [2]
+    assert split.partial == 2
+    assert split.cohort["id"].tolist() == [1, 3, 4]
+
+
+def test_gross_outcomes_for_given_ids_only_and_recomputed_per_cost(tmp_path: Path) -> None:
+    from tools.stat_combos.snapshot import load_gross_outcomes
+
+    copy = backup_db(_db_a1(tmp_path), tmp_path / "out")
+    lo = load_gross_outcomes(copy, [1, 3], 0.006)
+    hi = load_gross_outcomes(copy, [1, 3], 0.009)
+    assert lo.frame["id"].tolist() == [1, 3]
+    assert lo.frame["ret"].tolist() == pytest.approx(
+        [(10 - 0.006 * 210) / 100, (-10 - 0.006 * 190) / 100]
+    )
+    assert hi.frame["ret"].tolist() == pytest.approx(
+        [(10 - 0.009 * 210) / 100, (-10 - 0.009 * 190) / 100]
+    )
+    assert lo.digest == hi.digest and len(lo.digest) == 64
+
+
+def test_copy_verified_snapshot_refuses_a_hash_mismatch_and_leaves_no_copy(tmp_path: Path) -> None:
+    import hashlib
+
+    from tools.stat_combos.snapshot import SNAPSHOT_NAME, copy_verified_snapshot
+
+    src_dir = tmp_path / "pass1"
+    copy = backup_db(_db_a1(tmp_path), src_dir)
+    good = hashlib.sha256(copy.read_bytes()).hexdigest()
+    with pytest.raises(SnapshotError):
+        copy_verified_snapshot(src_dir, tmp_path / "bad", "0" * 64)
+    assert not (tmp_path / "bad" / SNAPSHOT_NAME).exists()
+    out = copy_verified_snapshot(src_dir, tmp_path / "good", good)
+    assert out.read_bytes() == copy.read_bytes()
+    with pytest.raises(SnapshotError):
+        copy_verified_snapshot(
+            src_dir, Path(__file__).resolve().parents[1] / "stat_combos_out", good
+        )

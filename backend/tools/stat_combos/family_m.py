@@ -84,11 +84,8 @@ def score_family_m(
 
     ``ret`` is aligned with ``feats``; NaN outcomes (invalid) are ignored by scoring.
     """
-    edges_ns = pd.DatetimeIndex(edges).as_unit("ns").asi8
-    t = opened_at.dt.as_unit("ns").astype("int64").to_numpy()
-    fold = np.searchsorted(edges_ns, t, side="right") - 1
-    k = len(edges_ns) - 1
-    fold = np.where((fold >= 0) & (fold < k), fold, -1)
+    fold = m_folds(opened_at, edges)
+    k = len(edges) - 1
     rows = []
     for rule in rules:
         mask = np.ones(len(feats), dtype=bool)
@@ -112,6 +109,15 @@ def score_family_m(
             }
         )
     return rows
+
+
+def m_folds(opened_at: pd.Series, edges: pd.DatetimeIndex) -> np.ndarray:
+    """Fold index of each entry time in the ``edges`` blocks; -1 outside [edges[0], edges[-1])."""
+    edges_ns = pd.DatetimeIndex(edges).as_unit("ns").asi8
+    t = opened_at.dt.as_unit("ns").astype("int64").to_numpy()
+    fold = np.searchsorted(edges_ns, t, side="right") - 1
+    k = len(edges_ns) - 1
+    return np.where((fold >= 0) & (fold < k), fold, -1)
 
 
 def _macro_dims() -> dict[str, int]:

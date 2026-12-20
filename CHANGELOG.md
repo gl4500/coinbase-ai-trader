@@ -29,6 +29,14 @@ Format: reverse-chronological by session date.
   history file read, from the same bytes that are parsed.
 - Codex re-review fix (PR #138 at 2525713, R4): the macro file is likewise read once and its manifest
   digest is taken from the same bytes that are parsed.
+- Family-M second pass (amendment A1 rev 2, plan approved at 99fab5a): `tools/stat_combos/pass2.py`
+  scores family M on `(pnl - 0.006 * (usd_open + usd_close)) / usd_open`, the app's round-trip fee
+  formula at the operator-chosen hypothetical 0.6 %/side (0.9 %, 0.4 % and 0.2 % reported only). It
+  reuses pass 1's archived snapshot (SHA-256, Q1 digest, eligible count and exclusions must match),
+  excludes `close_trade` fallback rows (trigger `UNKNOWN` and identical open/close text) before N_M,
+  writes a row-level design digest and the manifest before any outcome, and never writes the archive.
+- Codex review fix (PR #139 at 5c32276, M2-R1): the second pass refuses an output root equal to or
+  inside the pass-1 archive, before anything is created; `copy_verified_snapshot` refuses the same.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 
