@@ -7,6 +7,22 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-20 - Exploratory statistic-combination search (idea generation only, not yet run)
+
+- New offline package `backend/tools/stat_combos/` implementing the plan
+  `docs/superpowers/plans/2026-12-20-stat-combination-exploration.md` (Codex-approved at f1d36a8).
+  Operator decision 2026-12-20: an exploratory exception to the 58.102 rule for idea generation only;
+  no result is evidence, and at most one candidate may go to a separate forward-only preregistration.
+- Family P: 19 causal tercile statistics plus the MVRV < 1 flag, conjunctions of 1-3 at 24/72/168 h
+  (N = 88,068) over the survivor-conditioned universe on a dense hourly grid. Endpoint-only
+  scorability; admission does not depend on scorability or folds; Wilder state reseeds at gaps; six
+  purged blocks; frozen heuristic hurdle sqrt(2 ln N) with no calibrated error rate.
+- Family M: selection among taken paper trades by entry-time features, from a read-only online-backup
+  snapshot; eligibility on strictly parsed UTC instants; outcome columns fetched only for eligible
+  ids after N_M is fixed and written to the manifest.
+- No backend, agent, 8001 or model change; no network. The search itself has not run: it waits for
+  Codex approval of the code at an exact head.
+
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 
 - `hooks.in_scope(cwd, root)` no longer admits the bare home directory, so home-cwd lanes
