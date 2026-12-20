@@ -37,11 +37,13 @@ def build_panel(
     horizons: Sequence[int],
     edges: pd.DatetimeIndex,
     cost_per_side: float,
+    warmup: int,
 ) -> Panel:
     """Concatenate dense-grid product frames (columns start, open and one int8 column per dim).
 
-    A decision slot is eligible when its bar is present (finite open) and its entry time
-    start + 1h lies in [edges[0], edges[-1]). Outcomes and folds are precomputed per horizon for
+    A decision slot is eligible when it is at least ``warmup`` slots after the product's first bar
+    (a universal warm-up that applies to every rule, macro-only rules included), its bar is present
+    (finite open) and its entry time start + 1h lies in [edges[0], edges[-1]). Outcomes and folds are precomputed per horizon for
     every slot; unscorable slots hold NaN, purged or out-of-window slots hold fold -1.
     """
     edges_ns = pd.DatetimeIndex(edges).as_unit("ns").asi8
@@ -54,7 +56,10 @@ def build_panel(
         n = len(frame)
         open_ = frame["open"].to_numpy(dtype=float)
         entry_ns = (frame["start"] + HOUR).dt.as_unit("ns").astype("int64").to_numpy()
-        elig.append(np.isfinite(open_) & (entry_ns >= edges_ns[0]) & (entry_ns < edges_ns[-1]))
+        warm = np.arange(n) >= warmup
+        elig.append(
+            warm & np.isfinite(open_) & (entry_ns >= edges_ns[0]) & (entry_ns < edges_ns[-1])
+        )
         for d in dims:
             bins[d].append(frame[d].to_numpy(dtype=np.int8))
         slots = np.arange(n, dtype=np.int64)

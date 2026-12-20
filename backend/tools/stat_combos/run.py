@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 from dataclasses import dataclass, field
@@ -76,18 +77,20 @@ def execute(cfg: RunConfig) -> Path:
     """Run the pass and return the run directory. Raises SnapshotError for an unsafe output root."""
     run_dir = _run_dir(cfg.out_root)
     log = run_dir / "run_log.jsonl"
-    grids = _load_grids(cfg.history_dir)
+    history = _load_grids(cfg.history_dir)
+    if "BTC-USD" not in history.grids:
+        raise ValueError(f"BTC-USD history missing or invalid: {history.rejected.get('BTC-USD')}")
+    grids = history.grids
     cohort = _cohort(grids)
     macro_bins = macro_condition_bins(macro_statistics(pd.read_parquet(cfg.macro_path)))
     frames = {p: product_frame(grids[p], grids["BTC-USD"], macro_bins) for p in cohort}
-    edges_p = pd.date_range(P_START, T_END, periods=P_K + 1)
-    panel = build_panel(frames, list(cfg.dims), cfg.horizons, edges_p, COST_PER_SIDE)
+    panel = family_p_panel(frames, cfg)
     copy = backup_db(cfg.db_path, run_dir)
     meta = load_metadata(copy, M_START, T_END.to_pydatetime())
     feats, m_dims, m_codes = encode_features(meta.cohort, _vol_bins(grids, meta.cohort), macro_bins)
     n_p = trial_count(cfg.dims, cfg.max_size, cfg.horizons)
     n_m = trial_count(m_dims, M_MAX_SIZE, (0,))
-    manifest = _manifest(cfg, cohort, grids, meta, m_dims, m_codes, n_p, n_m, copy)
+    manifest = _manifest(cfg, cohort, history, meta, m_dims, m_codes, n_p, n_m, copy)
     _write_json(run_dir / "manifest.json", manifest)
     _log(log, "MANIFEST_WRITTEN", n_p=n_p, n_m=n_m)
     outcomes = load_outcomes(copy, meta.cohort["id"].tolist())
@@ -130,6 +133,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
+def family_p_panel(frames: Mapping[str, pd.DataFrame], cfg: RunConfig) -> Panel:
+    """The family-P panel: six blocks of [P_START, T_END), 0.6 % per side, universal warm-up of
+    PRICE_TERCILE_WINDOW slots after each product's first bar."""
+    return build_panel(
+        frames,
+        list(cfg.dims),
+        cfg.horizons,
+        pd.date_range(P_START, T_END, periods=P_K + 1),
+        COST_PER_SIDE,
+        warmup=PRICE_TERCILE_WINDOW,
+    )
+
+
 def condition_meff(
     panel: Panel, dims: Sequence[str], sample: int = 200_000, seed: int = 0
 ) -> float:
@@ -164,17 +180,38 @@ def _run_dir(out_root: Path) -> Path:
     return run_dir
 
 
-def _load_grids(history_dir: Path) -> dict[str, pd.DataFrame]:
-    """Every product's bars, cut at T_END by availability, on a dense hourly grid."""
-    grids = {}
+@dataclass(frozen=True)
+class LoadedHistory:
+    grids: dict[str, pd.DataFrame]
+    rejected: dict[str, str]
+    digests: dict[str, str]
+
+
+def _load_grids(history_dir: Path) -> LoadedHistory:
+    """Every product's bars, cut at T_END by availability, on a dense hourly grid.
+
+    Each file is read once; its SHA-256 is taken from the same bytes that are parsed, and every file
+    read is hashed (cohort determination reads them all). Source order is validated as stored: a file
+    whose starts are not strictly increasing, or not on the hour, is rejected with reason
+    'invalid_source_order' and never repaired.
+    """
+    grids, rejected, digests = {}, {}, {}
     for path in sorted(Path(history_dir).glob("*.parquet")):
-        df = pd.read_parquet(path, columns=["start", "open", "high", "low", "close", "volume"])
+        data = path.read_bytes()
+        digests[str(path)] = hashlib.sha256(data).hexdigest()
+        df = pd.read_parquet(
+            io.BytesIO(data), columns=["start", "open", "high", "low", "close", "volume"]
+        )
         df["start"] = pd.to_datetime(df["start"], unit="s", utc=True)
-        df = df.sort_values("start").drop_duplicates("start", keep="last").reset_index(drop=True)
-        bars = available_bars(df, T_END)
-        if len(bars):
-            grids[path.stem] = to_dense_grid(bars)
-    return grids
+        try:
+            bars = available_bars(df, T_END)
+            grid = to_dense_grid(bars)
+        except ValueError:
+            rejected[path.stem] = "invalid_source_order"
+            continue
+        if len(grid):
+            grids[path.stem] = grid
+    return LoadedHistory(grids, rejected, digests)
 
 
 def _cohort(grids: Mapping[str, pd.DataFrame]) -> list[str]:
@@ -197,7 +234,7 @@ def _vol_bins(grids: Mapping[str, pd.DataFrame], cohort: pd.DataFrame) -> dict[s
 def _manifest(
     cfg: RunConfig,
     cohort: Sequence[str],
-    grids: Mapping[str, pd.DataFrame],
+    history: LoadedHistory,
     meta: Metadata,
     m_dims: Mapping[str, int],
     m_codes: Mapping[str, list[str]],
@@ -206,14 +243,14 @@ def _manifest(
     copy: Path,
 ) -> dict:
     """Inputs, cohorts, digests and N per family, written before any scoring."""
-    files = [cfg.history_dir / f"{p}.parquet" for p in sorted(set(cohort) | {"BTC-USD"})]
     return {
         "type": "stat_combos_manifest",
         "code_commit": cfg.code_commit,
         "t_end": T_END.isoformat(),
         "p_start": P_START.isoformat(),
         "m_start": M_START.isoformat(),
-        "inputs": {str(f): _sha(f) for f in files + [cfg.macro_path]},
+        "inputs": {**history.digests, str(cfg.macro_path): _sha(cfg.macro_path)},
+        "rejected_histories": history.rejected,
         "snapshot": {
             "file_sha256": _sha(copy),
             "queries": query_digests(),
@@ -243,7 +280,7 @@ def _manifest(
             "k": M_K,
         },
         "n_total": n_p + n_m,
-        "products_seen": len(grids),
+        "products_seen": len(history.digests),
     }
 
 
@@ -310,13 +347,7 @@ def _descriptive(
     if not wanted:
         return []
     rules = [tuple((c.split("=")[0], int(c.split("=")[1])) for c in r.split("&")) for r in wanted]
-    panel = build_panel(
-        sub,
-        list(cfg.dims),
-        cfg.horizons,
-        pd.date_range(P_START, T_END, periods=P_K + 1),
-        COST_PER_SIDE,
-    )
+    panel = family_p_panel(sub, cfg)
     rows = score_rules(panel, rules, cfg.horizons, 2, 1, 1)
     return [{**r, "label": "DESCRIPTIVE"} for r in rows]
 

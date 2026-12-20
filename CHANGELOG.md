@@ -22,6 +22,11 @@ Format: reverse-chronological by session date.
   ids after N_M is fixed and written to the manifest.
 - No backend, agent, 8001 or model change; no network. The search itself has not run: it waits for
   Codex approval of the code at an exact head.
+- Codex review fixes (PR #138 at 6cbe85b, R1-R3): R1 the history loader validates source order as
+  stored and rejects (records) a file with unsorted, duplicate or off-hour starts instead of repairing
+  it; an invalid BTC-USD history stops the run. R2 every family-P rule, macro-only rules included,
+  is ineligible for the first 2,160 slots after a product's first bar. R3 the manifest hashes every
+  history file read, from the same bytes that are parsed.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 

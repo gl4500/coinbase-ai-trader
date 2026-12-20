@@ -56,7 +56,7 @@ def _reference(
 @pytest.mark.parametrize("h", [1, 5, 24])
 def test_panel_scores_match_reference(h: int) -> None:
     frames = {"X": _frame(1, 420, 50), "Y": _frame(2, 300, None), "Z": _frame(3, 5, None)}
-    panel = build_panel(frames, ("a", "b"), (h,), EDGES, 0.006)
+    panel = build_panel(frames, ("a", "b"), (h,), EDGES, 0.006, warmup=0)
     rules = [(("a", 1),), (("a", 0), ("b", 0)), (("b", 0),)]
     rows = score_rules(panel, rules, (h,), n_family=10, min_total=5, min_per_fold=1)
     assert len(rows) == len(rules)
@@ -70,3 +70,15 @@ def test_panel_scores_match_reference(h: int) -> None:
         if ref.label != "INSUFFICIENT_SUPPORT":
             assert row["m"] == pytest.approx(ref.m)
             assert row["score"] == pytest.approx(ref.score)
+
+
+def test_universal_warmup_blocks_early_slots_for_any_rule() -> None:
+    f = _frame(4, 420, None)
+    f["a"] = np.int8(1)  # a condition true everywhere, like a macro-only rule
+    panel = build_panel({"X": f}, ("a", "b"), (1,), EDGES, 0.0, warmup=200)
+    rows = score_rules(panel, [(("a", 1),)], (1,), n_family=10, min_total=1, min_per_fold=1)
+    no_warm = build_panel({"X": f}, ("a", "b"), (1,), EDGES, 0.0, warmup=0)
+    rows0 = score_rules(no_warm, [(("a", 1),)], (1,), n_family=10, min_total=1, min_per_fold=1)
+    assert rows[0]["attempts"] < rows0[0]["attempts"]
+    assert not panel.eligible[:200].any()
+    assert panel.eligible[200:].any()

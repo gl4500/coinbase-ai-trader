@@ -100,7 +100,7 @@ def inputs(tmp_path: Path) -> RunConfig:
 
 
 def test_loader_never_keeps_a_bar_closing_after_the_cutoff(inputs: RunConfig) -> None:
-    grids = _load_grids(inputs.history_dir)
+    grids = _load_grids(inputs.history_dir).grids
     for g in grids.values():
         assert g["start"].max() == pd.Timestamp("2026-10-02T23:00Z")
         assert g["close"].max() < 1e9
@@ -145,3 +145,74 @@ def test_descriptive_table_skips_a_family_m_proposal(inputs: RunConfig) -> None:
     p = pd.DataFrame({"rule": [], "label": [], "score": []})
     m_prop = RuleScore("dxy_chg20=1", 1, 0, "M", "CANDIDATE", 9.0)
     assert _descriptive(frames, inputs, p, m_prop) == []
+
+
+def _write_bars(path: Path, starts_s: list[int], close: list[float]) -> None:
+    pd.DataFrame(
+        {
+            "start": starts_s,
+            "open": close,
+            "high": close,
+            "low": close,
+            "close": close,
+            "volume": [1.0] * len(close),
+        }
+    ).to_parquet(path, index=False)
+
+
+@pytest.mark.parametrize("order", ["unsorted", "duplicate"])
+def test_loader_rejects_bad_source_order_instead_of_repairing_it(
+    tmp_path: Path, order: str
+) -> None:
+    from tools.stat_combos.run import _load_grids
+
+    t0 = int(pd.Timestamp("2026-01-01T00:00Z").timestamp())
+    t1 = t0 + 3600
+    starts = [t1, t0] if order == "unsorted" else [t0, t1, t1]
+    _write_bars(tmp_path / "BAD-USD.parquet", starts, [1.0, 2.0, 999.0][: len(starts)])
+    _write_bars(tmp_path / "OK-USD.parquet", [t0, t1], [1.0, 2.0])
+    loaded = _load_grids(tmp_path)
+    assert "BAD-USD" not in loaded.grids
+    assert loaded.rejected == {"BAD-USD": "invalid_source_order"}
+    assert "OK-USD" in loaded.grids
+    assert {Path(k).name for k in loaded.digests} == {"BAD-USD.parquet", "OK-USD.parquet"}
+
+
+def test_run_refuses_when_btc_history_is_invalid(inputs: RunConfig) -> None:
+    t0 = int(pd.Timestamp("2026-01-01T00:00Z").timestamp())
+    _write_bars(inputs.history_dir / "BTC-USD.parquet", [t0 + 3600, t0], [1.0, 2.0])
+    with pytest.raises(ValueError):
+        execute(inputs)
+
+
+def test_manifest_hashes_every_history_file_read(inputs: RunConfig) -> None:
+    t0 = int(pd.Timestamp("2026-09-01T00:00Z").timestamp())
+    _write_bars(inputs.history_dir / "LATE-USD.parquet", [t0, t0 + 3600], [1.0, 2.0])
+    run_dir = execute(inputs)
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    keys = {Path(k).name for k in manifest["inputs"]}
+    assert {
+        "BTC-USD.parquet",
+        "ETH-USD.parquet",
+        "X-USD.parquet",
+        "LATE-USD.parquet",
+        "macro.parquet",
+    } <= keys
+    assert "LATE-USD" not in manifest["family_p"]["cohort"]
+
+
+def test_macro_only_rule_cannot_enter_before_a_late_listing_warms_up(inputs: RunConfig) -> None:
+    from tools.stat_combos.clock import P_START
+    from tools.stat_combos.run import family_p_panel
+    from tools.stat_combos.search import score_rules
+
+    start = pd.date_range(P_START, "2026-10-02T23:00Z", freq="h")
+    frame = pd.DataFrame({"start": start, "open": np.linspace(100, 110, len(start))})
+    for d in DIMS:
+        frame[d] = np.int8(0)  # every condition true: macro-only rules would fire at once
+    panel = family_p_panel({"LATE-USD": frame}, inputs)
+    assert not panel.eligible[:2160].any()
+    assert panel.eligible[2160:].any()
+    rows = score_rules(panel, [(("mvrv", 0),)], (24,), 10, 1, 1)
+    first_entry_slot = 2160
+    assert rows[0]["attempts"] <= (len(start) - first_entry_slot) // 24 + 1
