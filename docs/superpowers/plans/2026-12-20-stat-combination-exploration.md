@@ -1,9 +1,10 @@
 # Exploratory statistic-combination search (one-pass heuristic idea generator)
 
-Status: PLAN rev 2, for pm-codex review before any code is written or any result computed.
+Status: PLAN rev 3, for pm-codex review before any code is written or any result computed.
 Author: pm-claude. Reviewer: pm-codex. Operator: gl4500.
 Ledger action: PM-STRAT-COMBO-20261220.
-Rev 2 answers Codex review C1–C5 of 83b5b23 (mailbox 098749e5).
+Rev 2 answers Codex review C1–C5 of 83b5b23 (mailbox 098749e5); rev 3 answers C6–C7 of e553e64
+(mailbox 20d7529d).
 
 ## 1. Authority and what this is not
 
@@ -34,8 +35,23 @@ Rev 2 answers Codex review C1–C5 of 83b5b23 (mailbox 098749e5).
   `start <= start_b`.
 - **Entry.** Entry is at the open of bar `b+1`, at time `start_b + 1h`.
 - **Exit.** Exit is at the open of the bar starting at `start_b + 1h + h`.
-- **Contiguity.** Entry and exit bars must both exist and the hold must be contiguous; otherwise the
-  trade is dropped.
+- **Dense grid (C7).** Each product's bars are put on a complete hourly UTC grid, from its first to its
+  last available bar.
+  - Every slot is one elapsed hour. A missing bar is a slot whose values are all NaN, never a dropped
+    row, so every array offset is a count of elapsed hours.
+  - `to_dense_grid` refuses a `start` that is not on the hour, a duplicate start, or a non-increasing
+    series.
+- **Execution on the grid.**
+  - For a decision at slot `b`, entry is the open at slot `b+1` and exit is the open at slot `b+1+h`.
+  - The trade is *scorable* only if both opens are present and finite. Bars missing inside the hold do
+    not matter, because only the two endpoint opens are used.
+- **Position admission.** Admission does not depend on data or folds.
+  - An attempted entry at decision slot `b` occupies the product's single position over slots
+    `[b+1, b+1+h)`. This holds whether the trade turns out scorable, unscorable or purged (§4.1).
+  - The next attempt can be admitted at the first decision slot `b' >= b + h`.
+  - The counts of attempted, unscorable and purged trades are reported per trial.
+- **No condition at a missing bar.** A decision slot whose own bar is missing satisfies no condition, so
+  it cannot start an attempt.
 
 ### 2.2 Cutoff
 
@@ -45,10 +61,13 @@ The cutoff is `T_END = 2026-10-03T00:00Z`, an availability time.
   The last usable bar starts at 2026-10-02T23:00Z, and a trade's exit open must be at or before
   2026-10-02T23:00Z. A trade whose exit would fall later is dropped; its later price is never read. The
   loader filters by `start + 1h <= T_END` before any computation.
-- **Trade-management family:**
-  - Only trades with `opened_at < T_END` **and** `closed_at <= T_END` are used.
-  - Trades still open at `T_END`, or closed after it, are excluded by the query itself, so their
-    outcome columns are never read.
+- **Trade-management family:** eligibility is decided on parsed instants, never by comparing text
+  (§2.3, C6). A trade is eligible only if all of these hold:
+  - `M_START <= opened_at < T_END`, where `M_START = 2026-04-12T00:00:00+00:00`;
+  - `closed_at <= T_END`;
+  - `closed_at >= opened_at`.
+
+  The outcome columns of an ineligible trade are never fetched.
 - **Macro:** only daily values whose lagged availability date (§3.3) is before `T_END`.
 
 ### 2.3 Trade snapshot
@@ -57,18 +76,37 @@ The trades come from `backend/coinbase.db`.
 1. Copy it with the SQLite online backup API from a `mode=ro` URI connection into the run's output root.
    The backup copies a transaction-consistent state, so any committed WAL content is included.
 2. Run `PRAGMA integrity_check` on the copy.
-3. Run only the frozen query below, against the copy:
+3. **Timestamp query.** Against the copy, run frozen query Q1, which reads no outcome column:
    ```sql
-   SELECT id, product_id, trigger_open, model_provenance, opened_at, closed_at,
-          usd_open, pnl_net, fee_rate
-   FROM trades
-   WHERE closed_at IS NOT NULL AND opened_at < :t_end AND closed_at <= :t_end
-   ORDER BY id
+   SELECT id, product_id, trigger_open, model_provenance, opened_at, closed_at
+   FROM trades WHERE closed_at IS NOT NULL ORDER BY id
    ```
-4. Record in the manifest:
-   - the query text's SHA-256;
-   - a logical digest: SHA-256 of the canonical JSON of the result rows;
-   - the row count;
+4. **Strict parsing (C6).** Each `opened_at` and `closed_at` value must be a `str` that
+   `datetime.fromisoformat` parses to a tz-aware value with `utcoffset() == 0`. Instants are compared as
+   `datetime` values at microsecond precision, never as text.
+   - A row whose timestamp is not a str, does not parse, is naive or has a non-zero offset is excluded
+     with reason `bad_timestamp`.
+   - Accepted forms include `...+00:00`, `...Z` and fractional seconds. They are equivalent once parsed,
+     and a test covers each one plus the exact boundary instants.
+   - §2.2 then decides eligibility. Ineligible rows are excluded with reason `before_window`,
+     `after_cutoff` or `closed_before_open`.
+5. **Cohort and N_M, before any outcome.** The eligible rows define family M's cohort. From these
+   rows' entry fields only, compute the product level counts and N_M, and write them to the manifest and
+   the run log.
+6. **Outcome query.** Load the eligible ids into a temporary table in the copy, then run frozen query Q2:
+   ```sql
+   SELECT t.id, t.usd_open, t.pnl_net, t.fee_rate
+   FROM trades t JOIN eligible e ON e.id = t.id ORDER BY t.id
+   ```
+7. **Outcome validity.** The outcome is `pnl_net / usd_open`, valid only if both are finite numbers and
+   `usd_open > 0`. Otherwise the row is excluded from scoring with reason `null_outcome`,
+   `nonfinite_outcome` or `nonpositive_denominator`. Such a row is never scored as 0 and never counts
+   toward support. It stays in the cohort, so N_M is unaffected.
+8. **Manifest.** Record:
+   - the SHA-256 of the Q1 and Q2 texts;
+   - a logical digest of each result: SHA-256 of the canonical JSON of its rows;
+   - row counts at every step;
+   - a count for each exclusion reason;
    - the snapshot file's SHA-256.
 
 ### 2.4 Price and macro inputs
@@ -83,8 +121,16 @@ All formulas are fixed here. "Missing" means the statistic does not satisfy any 
 
 ### 3.1 Price/volume (per product, hourly; bar `t` is the decision bar)
 
-**Rule.** Every value uses bars up to and including `t`, which is closed before entry. If any bar in a
-statistic's lookback is absent (a gap), that value is missing.
+**Rule.** Every value uses grid slots up to and including `t`, and bar `t` is closed before entry. A
+statistic's value is missing if any slot in its lookback is missing; rolling windows are computed over
+grid slots with `min_periods` equal to the window.
+
+**Recursive state at gaps (C7).** The Wilder statistics (RSI, ATR, ADX) are computed separately on each
+contiguous run of present slots.
+- At each missing slot their state is discarded.
+- The next run reseeds from scratch, exactly as at the start of a series. That takes 14 changes for RSI
+  and ATR, and 28 bars for ADX; values before that are missing.
+- No smoothed value ever includes a change across a gap.
 
 | Statistic | Definition |
 |---|---|
@@ -134,7 +180,8 @@ availability are unverified**. The values may be revised series, and the report 
 
 **Tercile cut-offs.**
 - For a price statistic, `q1` and `q2` are the 1/3 and 2/3 quantiles (linear interpolation) of that
-  product's previous 2,160 values. The window ends at the bar before `t`, needs all 2,160 values, and
+  product's previous 2,160 grid slots. The window ends at the slot before `t`, needs at least 2,000
+non-missing values, and
   excludes the current bar, so a value never enters its own cut-off.
 - For a macro statistic, the cut-offs come from the previous 90 calendar days of lagged values, needing
   at least 60.
@@ -157,7 +204,8 @@ changes a label.
 **Labels.** Each trial gets exactly one, checked in this order:
 1. `INSUFFICIENT_SUPPORT`: below the family's support floor, an empty fold, or `s = 0`. This is
    structural, and it is never read as evidence against the rule.
-2. `CANDIDATE`: support is met, `m > 0` in at least k−1 folds, and `sqrt(k) * m / s > t*`.
+2. `CANDIDATE`: support is met, at least k−1 of the k individual fold means are > 0, and
+   `sqrt(k) * m / s > t*`, where m is the mean of the fold means.
 3. `NOT_SELECTED`: otherwise.
 
 ### 4.1 Family P — price/volume and macro conditions (primary)
@@ -181,13 +229,13 @@ It is **not** an exit-policy or treatment effect, and it says nothing about trad
 
 | Item | Frozen value |
 |---|---|
-| Cohort | Every row of the §2.3 query |
+| Cohort | The eligible rows of §2.3 step 5, those that pass the strict-parse and window checks. Scored rows are those that also pass step 7. Support counts only scored rows |
 | Outcome | `pnl_net / usd_open`, the recorded paper net return including the recorded fees. No new holds or counterfactual exits are computed |
 | Window | 2026-04-12T00:00Z to T_END, by `opened_at` |
 | Folds | k = 4 contiguous equal-time blocks of that window, by `opened_at` |
 | Fold statistic | As in family P: m and s (ddof=1) over the 4 fold means |
 | Support floor | At least 100 trades in total, and at least 15 in every fold |
-| Grammar | Conjunctions of 1–2 conditions on distinct dimensions. Dimensions: hour block (4 levels), weekday (2), `trigger_open` (observed levels), `model_provenance` (observed levels), product (only levels with at least 15 trades in total, counted from the query's `product_id` column alone before any outcome is read; the rest are pooled as `other`), entry-vol tercile (3), the five macro terciles (3 each), and `mvrv_lt1` (1) |
+| Grammar | Conjunctions of 1–2 conditions on distinct dimensions. Dimensions: hour block (4 levels), weekday (2), `trigger_open` (observed levels), `model_provenance` (observed levels), product (only levels with at least 15 trades in total, counted from the eligible rows' `product_id` column (§2.3 step 5) before any outcome is fetched; the rest are pooled as `other`), entry-vol tercile (3), the five macro terciles (3 each), and `mvrv_lt1` (1) |
 | N_M | Computed from these level counts by the frozen code, written to the manifest, and committed in the run log **before** any outcome column is aggregated. t* = sqrt(2 ln N_M) |
 
 ### 4.3 Catalogue
@@ -245,9 +293,18 @@ def enumerate_rules(dims: Mapping[str, int], max_size: int) -> list[Rule]
 def trial_count(dims: Mapping[str, int], max_size: int, horizons: Sequence[int]) -> int
 
 # trades.py
-def entries(rule_mask: np.ndarray, h: int) -> np.ndarray
-    """Bar indices of non-overlapping entries for one product. Raises on h <= 0."""
-def trade_outcomes(open_: np.ndarray, idx: np.ndarray, h: int, cost_per_side: float) -> np.ndarray
+def to_dense_grid(df: pd.DataFrame) -> pd.DataFrame
+    """Reindex to a complete hourly UTC grid, first to last bar; missing slots are all-NaN rows.
+    Raises ValueError on an off-hour, duplicate or non-increasing `start`."""
+def attempts(rule_mask: np.ndarray, h: int) -> np.ndarray
+    """Decision slots of admitted attempts on a dense grid: an attempt at b blocks admission until
+    b + h, whatever its later scorability. rule_mask is False at missing slots. Raises on h <= 0."""
+def trade_outcomes(open_: np.ndarray, decision_slots: np.ndarray, h: int,
+                   cost_per_side: float) -> np.ndarray
+    """Net log outcome per attempt from opens at slots b+1 and b+1+h of a dense grid; NaN when
+    either open is missing, non-finite or beyond the array (unscorable)."""
+def wilder_by_run(x: pd.Series, n: int, seed: Callable[[pd.Series], float]) -> pd.Series
+    """Wilder EWM computed separately on each contiguous non-NaN run, reseeded per run."""
 def assign_folds(entry_times: np.ndarray, exit_times: np.ndarray, edges: np.ndarray) -> np.ndarray
     """Fold id per trade; -1 if the exit falls in a later fold (purged)."""
 
@@ -261,7 +318,14 @@ def hurdle(n_family: int) -> float
 def propose(p_scores: Sequence[RuleScore], m_scores: Sequence[RuleScore]) -> Optional[RuleScore]
 
 # snapshot.py
-def snapshot_trades(db: Path, out_dir: Path, t_end: datetime) -> TradeSnapshot
+def parse_utc(text: object) -> Optional[datetime]
+    """Tz-aware UTC datetime for a str with zero offset, else None (bad_timestamp)."""
+def eligibility(opened: Optional[datetime], closed: Optional[datetime], m_start: datetime,
+                t_end: datetime) -> str
+    """'eligible' or one exclusion reason, on parsed instants only."""
+def outcome_return(usd_open: object, pnl_net: object) -> tuple[Optional[float], Optional[str]]
+    """(pnl_net / usd_open, None) if valid, else (None, exclusion reason)."""
+def snapshot_trades(db: Path, out_dir: Path, m_start: datetime, t_end: datetime) -> TradeSnapshot
     """Online backup via mode=ro, integrity_check, frozen query, digests (§2.3).
     Raises SnapshotError on integrity failure or if out_dir lies inside the repo."""
 
@@ -271,7 +335,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int
     writes trials.parquet, summary.md. Exit 0 on completion regardless of labels."""
 ```
 
-**Tests written first:**
+**Tests written first** (in addition to those below): exact boundary instants for `opened_at` and
+`closed_at`; `Z`, `+00:00` and fractional forms; a naive and a `+05:00` timestamp; a close one second
+after T_END excluded; the lower bound M_START; Q2 never run for ineligible ids; each outcome-validity
+reason; N_M unchanged by invalid outcomes. Dense grid: starts at 0, 1, 3, 4, 5 h give slot offsets
+equal to elapsed hours; an endpoint at a missing slot is unscorable; a missing bar inside a hold does
+not matter; an unscorable or purged attempt still blocks admission for h; Wilder state resets at a gap
+and a value across it differs from the ungapped one.
+
 - no row with `start + 1h > T_END` is used;
 - a trade whose exit is after `T_END` is dropped;
 - a trade closed after `T_END` never enters family M;
@@ -309,3 +380,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int
   only closed bars.
 - **C5:** family M's outcome, scope (selection, not treatment), folds, support and grammar are defined,
   and N_M is committed before outcomes; the proposal and tie policy are added; typed signatures added.
+- **C6 (rev 3):** eligibility on strictly parsed UTC instants; a lower bound M_START on the window;
+  a timestamp-only Q1, then cohort and N_M, then outcome query Q2 for eligible ids only; outcome-validity
+  exclusions with counted reasons.
+- **C7 (rev 3):** dense hourly grid with missing slots kept; endpoint-only scorability; admission that
+  does not depend on scorability or folds; Wilder state reset and reseeded at every gap; label 2 reworded
+  to individual fold means.
