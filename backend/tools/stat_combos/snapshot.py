@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import shutil
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -26,6 +27,11 @@ Q2: Final[str] = (
     "SELECT t.id, t.usd_open, t.pnl_net, t.fee_rate "
     "FROM trades t JOIN eligible e ON e.id = t.id ORDER BY t.id"
 )
+Q2G: Final[str] = (
+    "SELECT t.id, t.usd_open, t.usd_close, t.pnl "
+    "FROM trades t JOIN eligible e ON e.id = t.id ORDER BY t.id"
+)
+FALLBACK_TRIGGER: Final[str] = "UNKNOWN"
 SNAPSHOT_NAME: Final[str] = "trades_snapshot.db"
 _PACKAGE_ROOT: Final[Path] = Path(__file__).resolve().parents[3]
 
@@ -47,6 +53,13 @@ class Outcomes:
     frame: pd.DataFrame
     exclusions: dict[str, int]
     digest: str
+
+
+@dataclass(frozen=True)
+class FallbackSplit:
+    cohort: pd.DataFrame
+    fallback_ids: list[int]
+    partial: int
 
 
 def parse_utc(text: object) -> Optional[datetime]:
@@ -89,6 +102,63 @@ def outcome_return(usd_open: object, pnl_net: object) -> tuple[Optional[float], 
     if u <= 0:
         return None, "nonpositive_denominator"
     return p / u, None
+
+
+def gross_outcome_return(
+    usd_open: object, usd_close: object, pnl: object, cost_per_side: float
+) -> tuple[Optional[float], Optional[str]]:
+    """((pnl - c * (usd_open + usd_close)) / usd_open, None) if valid, else (None, reason).
+
+    Valid when all three are finite non-bool numbers, usd_open > 0 and usd_close >= 0 (amendment A1
+    §3.4). The fee is the app's round_trip_fee formula at ``cost_per_side``.
+    """
+    values = (usd_open, usd_close, pnl)
+    if any(v is None for v in values):
+        return None, "null_outcome"
+    if not all(_is_number(v) and math.isfinite(float(v)) for v in values):
+        return None, "nonfinite_outcome"
+    u, c, p = (float(v) for v in values)
+    if u <= 0:
+        return None, "nonpositive_denominator"
+    if c < 0:
+        return None, "negative_close"
+    return (p - cost_per_side * (u + c)) / u, None
+
+
+def is_fallback_entry(trigger_open: object, opened_at: object, closed_at: object) -> bool:
+    """True for a row close_trade inserted without an open row: trigger 'UNKNOWN' and the same
+    timestamp text in opened_at and closed_at (amendment A1 §3.2). Uses Q1 columns only."""
+    return (
+        trigger_open == FALLBACK_TRIGGER and isinstance(opened_at, str) and opened_at == closed_at
+    )
+
+
+def copy_verified_snapshot(src_dir: Path, out_dir: Path, expected_sha256: str) -> Path:
+    """Copy pass 1's snapshot into ``out_dir`` and verify its SHA-256; the source is only read.
+
+    Raises SnapshotError (removing a bad copy) if ``out_dir`` is inside the repository, the copy
+    already exists, the hash differs or the integrity check fails.
+    """
+    out_dir = Path(out_dir).resolve()
+    if inside_repo(out_dir):
+        raise SnapshotError(f"output inside the repository: {out_dir}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    copy = out_dir / SNAPSHOT_NAME
+    if copy.exists():
+        raise SnapshotError(f"snapshot already exists: {copy}")
+    shutil.copyfile(Path(src_dir) / SNAPSHOT_NAME, copy)
+    if hashlib.sha256(copy.read_bytes()).hexdigest() != expected_sha256:
+        copy.unlink()
+        raise SnapshotError("snapshot SHA-256 differs from pass 1's manifest")
+    con = sqlite3.connect(f"file:{copy.as_posix()}?mode=ro", uri=True)
+    try:
+        status = con.execute("PRAGMA integrity_check").fetchone()[0]
+    finally:
+        con.close()
+    if status != "ok":
+        copy.unlink()
+        raise SnapshotError(f"integrity check failed: {status}")
+    return copy
 
 
 def backup_db(db: Path, out_dir: Path) -> Path:
@@ -160,6 +230,48 @@ def load_outcomes(copy: Path, ids: Sequence[int]) -> Outcomes:
         recs.append((rid, math.nan if ret is None else ret, reason))
     frame = pd.DataFrame(recs, columns=["id", "ret", "reason"])
     return Outcomes(frame, reasons, _digest(rows))
+
+
+def split_fallback(copy: Path, meta: Metadata) -> FallbackSplit:
+    """Remove fallback-entry rows from ``meta.cohort`` using raw Q1 text; count partial matches."""
+    con = sqlite3.connect(copy)
+    try:
+        raw = {r[0]: r for r in con.execute(Q1).fetchall()}
+    finally:
+        con.close()
+    fallback, partial = [], 0
+    for rid in meta.cohort["id"]:
+        _, _, trigger, _, opened, closed = raw[int(rid)]
+        if is_fallback_entry(trigger, opened, closed):
+            fallback.append(int(rid))
+        elif trigger == FALLBACK_TRIGGER or (isinstance(opened, str) and opened == closed):
+            partial += 1
+    keep = meta.cohort[~meta.cohort["id"].isin(fallback)].reset_index(drop=True)
+    return FallbackSplit(keep, fallback, partial)
+
+
+def load_gross_outcomes(copy: Path, ids: Sequence[int], cost_per_side: float) -> Outcomes:
+    """Run Q2G for ``ids`` via a temporary table in the copy; derive each net outcome."""
+    con = sqlite3.connect(copy)
+    try:
+        con.execute("CREATE TEMP TABLE eligible (id INTEGER PRIMARY KEY)")
+        con.executemany("INSERT INTO eligible VALUES (?)", [(int(i),) for i in ids])
+        rows = con.execute(Q2G).fetchall()
+    finally:
+        con.close()
+    recs, reasons = [], {}
+    for rid, usd_open, usd_close, pnl in rows:
+        ret, reason = gross_outcome_return(usd_open, usd_close, pnl, cost_per_side)
+        if reason:
+            reasons[reason] = reasons.get(reason, 0) + 1
+        recs.append((rid, math.nan if ret is None else ret, reason))
+    frame = pd.DataFrame(recs, columns=["id", "ret", "reason"])
+    return Outcomes(frame, reasons, _digest(rows))
+
+
+def pass2_query_digests() -> dict[str, str]:
+    """SHA-256 of the frozen query texts used by the family-M second pass."""
+    return {name: hashlib.sha256(q.encode()).hexdigest() for name, q in (("Q1", Q1), ("Q2G", Q2G))}
 
 
 def query_digests() -> dict[str, str]:
