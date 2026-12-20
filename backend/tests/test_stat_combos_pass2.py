@@ -222,3 +222,45 @@ def test_design_digest_changes_with_any_feature_code_fold_or_n() -> None:
     )
     assert design_digest(moved, feats, edges, dims, codes, 7) != base
     assert design_digest(cohort, feats, edges, dims, codes, 8) != base
+
+
+@pytest.mark.parametrize("where", ["equal", "nested", "deeply_nested"])
+def test_pass2_refuses_an_output_root_at_or_inside_the_pass1_archive(
+    world: dict, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    from tools.stat_combos import pass2
+
+    def never(*_a: object, **_k: object) -> NoReturn:
+        raise AssertionError("outcomes read despite an overlapping output root")
+
+    monkeypatch.setattr(pass2, "load_gross_outcomes", never)
+    root = {
+        "equal": world["pass1"],
+        "nested": world["pass1"] / "nested_output",
+        "deeply_nested": world["pass1"] / "a" / ".." / "b" / "c",
+    }[where]
+    before = sorted(p.relative_to(world["pass1"]) for p in world["pass1"].rglob("*"))
+    hashes = _tree_hash(world["pass1"])
+    cfg = pass2.Pass2Config(world["pass1"], world["hist"], world["macro"], root, "p2")
+    with pytest.raises(SnapshotError):
+        pass2.execute_family_m_pass2(cfg)
+    assert sorted(p.relative_to(world["pass1"]) for p in world["pass1"].rglob("*")) == before
+    assert _tree_hash(world["pass1"]) == hashes
+
+
+def test_pass2_accepts_a_sibling_output_root(world: dict) -> None:
+    from tools.stat_combos.pass2 import execute_family_m_pass2
+
+    run_dir = execute_family_m_pass2(_cfg(world, out="out_sibling"))
+    assert world["pass1"] not in run_dir.parents
+
+
+def test_copy_verified_snapshot_refuses_a_destination_inside_the_source(world: dict) -> None:
+    from tools.stat_combos.snapshot import copy_verified_snapshot
+
+    man = json.loads((world["pass1"] / "manifest.json").read_text())
+    sha = man["snapshot"]["file_sha256"]
+    for dst in (world["pass1"], world["pass1"] / "inner"):
+        with pytest.raises(SnapshotError):
+            copy_verified_snapshot(world["pass1"], dst, sha)
+    assert not (world["pass1"] / "inner").exists()

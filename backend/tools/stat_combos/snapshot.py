@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import sqlite3
 from dataclasses import dataclass
@@ -136,12 +137,15 @@ def is_fallback_entry(trigger_open: object, opened_at: object, closed_at: object
 def copy_verified_snapshot(src_dir: Path, out_dir: Path, expected_sha256: str) -> Path:
     """Copy pass 1's snapshot into ``out_dir`` and verify its SHA-256; the source is only read.
 
-    Raises SnapshotError (removing a bad copy) if ``out_dir`` is inside the repository, the copy
-    already exists, the hash differs or the integrity check fails.
+    Raises SnapshotError (removing a bad copy) if ``out_dir`` is inside the repository or equal to or
+    inside ``src_dir`` (checked before anything is created), the copy already exists, the hash
+    differs or the integrity check fails.
     """
     out_dir = Path(out_dir).resolve()
     if inside_repo(out_dir):
         raise SnapshotError(f"output inside the repository: {out_dir}")
+    if is_within(out_dir, Path(src_dir)):
+        raise SnapshotError(f"output at or inside the source archive: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     copy = out_dir / SNAPSHOT_NAME
     if copy.exists():
@@ -290,6 +294,13 @@ def _digest(rows: Sequence[tuple]) -> str:
 def _is_number(value: object) -> bool:
     """True for int/float values that are not bool."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_within(path: Path, root: Path) -> bool:
+    """True if ``path`` equals ``root`` or lies beneath it, after resolving and case-folding."""
+    p = Path(os.path.normcase(Path(path).resolve()))
+    r = Path(os.path.normcase(Path(root).resolve()))
+    return p == r or r in p.parents
 
 
 def inside_repo(path: Path) -> bool:

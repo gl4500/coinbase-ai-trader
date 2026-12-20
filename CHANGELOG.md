@@ -35,6 +35,8 @@ Format: reverse-chronological by session date.
   reuses pass 1's archived snapshot (SHA-256, Q1 digest, eligible count and exclusions must match),
   excludes `close_trade` fallback rows (trigger `UNKNOWN` and identical open/close text) before N_M,
   writes a row-level design digest and the manifest before any outcome, and never writes the archive.
+- Codex review fix (PR #139 at 5c32276, M2-R1): the second pass refuses an output root equal to or
+  inside the pass-1 archive, before anything is created; `copy_verified_snapshot` refuses the same.
 
 ### 2026-11-29 - Session bridge: repo-tree-only notice scope (SWCFG-D1 option A)
 

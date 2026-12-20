@@ -32,6 +32,7 @@ from tools.stat_combos.snapshot import (
     Outcomes,
     SnapshotError,
     copy_verified_snapshot,
+    is_within,
     load_gross_outcomes,
     load_metadata,
     pass2_query_digests,
@@ -66,10 +67,13 @@ class Pass2Config:
 def execute_family_m_pass2(cfg: Pass2Config) -> Path:
     """Run the single family-M second pass and return its run directory.
 
-    Raises SnapshotError, before any outcome is read, for an unsafe output root or any failed
-    identity check against pass 1.
+    Raises SnapshotError, before any outcome is read, for an unsafe output root (inside the
+    repository, or equal to or inside the pass 1 archive, checked before anything is written) or any
+    failed identity check against pass 1.
     """
     p1 = read_pass1_manifest(cfg.pass1_dir)
+    if is_within(Path(cfg.out_root), Path(cfg.pass1_dir)):
+        raise SnapshotError(f"output root at or inside the pass 1 archive: {cfg.out_root}")
     run_dir = _run_dir(cfg.out_root)
     log = run_dir / "run_log.jsonl"
     copy = copy_verified_snapshot(cfg.pass1_dir, run_dir, p1["snapshot"]["file_sha256"])
