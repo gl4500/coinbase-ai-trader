@@ -7,6 +7,19 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-22 - Label provenance follow-ups
+
+- Mining requires an explicit supported label version, rejects mixed publications before fitting,
+  and records the campaign pin in its manifest and schema-4 profiles. Existing unversioned or
+  differently versioned outputs cannot be appended; the profile reader excludes historical rows
+  without this provenance and rejects mixed campaigns. Version pins do not verify executable fills.
+- The policy-evidence report example now includes campaign/window attempt and rerun accounting,
+  static/adaptive identity, and manifest provenance matching the existing requirements.
+- Endpoint publication errors name the blocker required by the actual label version, so a causal-v2
+  record missing its execution limitation is not diagnosed as a legacy ATR-causality failure.
+- Standalone endpoint validation rejects unsupported label versions even when a supplied expected
+  context agrees, preserving the existing supported-v1/v2 checks and limitation blockers.
+
 ### 2026-12-20 - Exploratory statistic-combination search (idea generation only, not yet run)
 
 - New offline package `backend/tools/stat_combos/` implementing the plan

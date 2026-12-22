@@ -18,6 +18,7 @@ from typing import Dict, List
 import pandas as pd
 import pyarrow.parquet as pq
 
+from tools.strategy_discovery.labels import CAUSAL_LABEL_VERSION, LABEL_VERSION
 from tools.strategy_discovery.mine_profiles import _FEATURE_COLUMNS
 from tools.strategy_discovery.rule_contract import BINDING_VERSION, validate_bound_rule
 
@@ -48,6 +49,7 @@ class LoadedProfile:
     chosen_min_leaf: int
     machine_rule: dict | None = None
     rule_digest: str = ""
+    label_version: str = "legacy_unverified"
 
     @property
     def profile_id(self) -> str:
@@ -62,7 +64,7 @@ def load_all_profiles(
 ) -> List[LoadedProfile]:
     """Load all per-horizon profile parquets + rule-path sidecars.
 
-    Require schema 3, a bound exact rule, chronological_distinct_folds_v2 and five folds. Re-enforce
+    Require schema 4, an explicit label model, a bound exact rule, and five chronological folds. Re-enforce
     the four-pass minimum (or a stricter caller threshold) at the Phase 4 input
     boundary; missing, fractional and impossible pass counts are rejected.
 
@@ -75,6 +77,7 @@ def load_all_profiles(
     phase3_dir = Path(phase3_dir)
     out: List[LoadedProfile] = []
     seen_identities = set()
+    label_versions: set[str] = set()
     for h in horizons:
         parquet_path = phase3_dir / f"profiles_h{int(h)}.parquet"
         sidecar_path = phase3_dir / f"rule_paths_h{int(h)}.json"
@@ -87,6 +90,7 @@ def load_all_profiles(
             "n_folds_evaluated",
             "rule_version",
             "rule_digest",
+            "label_version",
         }
         if not required.issubset(df.columns):
             logger.warning(
@@ -94,7 +98,8 @@ def load_all_profiles(
             )
             continue
         verified = (
-            df["schema_version"].eq(3)
+            df["schema_version"].eq(4)
+            & df["label_version"].isin([LABEL_VERSION, CAUSAL_LABEL_VERSION])
             & df["validation_version"].eq("chronological_distinct_folds_v2")
             & df["n_folds_evaluated"].eq(5)
             & df["rule_version"].eq(BINDING_VERSION)
@@ -105,6 +110,9 @@ def load_all_profiles(
                 "%s: excluded %d profiles with invalid provenance", parquet_path.name, excluded
             )
         df = df.loc[verified]
+        label_versions.update(df["label_version"].unique())
+        if len(label_versions) > 1:
+            raise ValueError("mixed label_version values across profile campaign")
         # Membership rejects missing, fractional, string and impossible counts
         # before integer conversion; passing folds cannot exceed evaluated folds.
         accepted = df["n_folds_passed_q0"].isin(
@@ -174,6 +182,7 @@ def load_all_profiles(
                     rule_path=str(row.get("rule_path_summary", "")),
                     machine_rule=machine_rule,
                     rule_digest=row["rule_digest"],
+                    label_version=row["label_version"],
                     cumulative_profit_raw=float(row["cumulative_profit_raw"]),
                     cumulative_profit_deflated=float(row["cumulative_profit_deflated"]),
                     deflation_pp=float(row["deflation_pp"]),

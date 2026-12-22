@@ -146,6 +146,8 @@ def validate_endpoint(
     """
     if not isinstance(record, LabelEndpoint):
         raise ValueError("record must be a LabelEndpoint")
+    if record.label_version not in (LEGACY_LABEL_VERSION, CAUSAL_LABEL_VERSION):
+        raise ValueError(f"unsupported label_version: {record.label_version!r}")
     _validate_blockers(record.blockers, record.label_version)
     _validate_exit_semantics(record)
     _validate_bindings(record, expected)

@@ -92,6 +92,22 @@ def _capture_eligibility(monkeypatch, miner):
     return Captured, seen
 
 
+@pytest.mark.parametrize("pin", [None, "unknown_model", "label_endpoint_causal_v2"])
+def test_miner_rejects_absent_unknown_or_mismatched_pin_before_fitting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str | None
+) -> None:
+    from tools.strategy_discovery import mine_profiles as miner
+
+    parquet_path = _write_published(tmp_path, early=True)
+    calls = []
+    monkeypatch.setattr(miner, "fit_tree", lambda *a, **kw: calls.append(kw))
+    with pytest.raises(ValueError, match="label_version"):
+        miner.mine_profiles_for_pid_horizon(
+            "END-USD", _HORIZON, parquet_path, device="cpu", expected_label_version=pin
+        )
+    assert not calls
+
+
 def test_eligibility_comes_from_the_endpoints_where_an_early_exit_disagrees_with_the_clock(
     tmp_path, monkeypatch
 ):
@@ -105,7 +121,11 @@ def test_eligibility_comes_from_the_endpoints_where_an_early_exit_disagrees_with
 
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="END-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="END-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     retained = _ROWS - _HORIZON  # rows 0..275 carry a finite label
@@ -142,7 +162,11 @@ def test_a_missing_publication_stops_the_miner_instead_of_falling_back_to_a_cloc
 
     with pytest.raises(FileNotFoundError, match="BARE-USD.endpoints.json"):
         miner.mine_profiles_for_pid_horizon(
-            pid="BARE-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="BARE-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
 
@@ -168,7 +192,11 @@ def test_the_publication_is_validated_against_the_full_frame_not_the_filtered_on
 
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="END-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="END-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     assert seen["rows"] == _ROWS, (
@@ -193,7 +221,11 @@ def test_an_infinite_label_is_not_retained_so_expectations_and_retention_agree(
 
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="END-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="END-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     # One row fewer than the all-finite case, and no MissingEndpoint was raised.
@@ -223,7 +255,11 @@ def test_purge_and_embargo_stay_on_the_configured_horizon_not_the_observed_holdi
 
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="END-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="END-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     assert seen["embargo_bars"] == _HORIZON, (
@@ -256,7 +292,11 @@ def test_a_publication_that_fails_validation_stops_the_miner(tmp_path, monkeypat
 
     with pytest.raises(ValueError):
         miner.mine_profiles_for_pid_horizon(
-            pid="END-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="END-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
 
@@ -294,7 +334,11 @@ def test_a_declared_multi_horizon_publication_still_mines_one_horizon(tmp_path, 
     Captured, seen = _capture_eligibility(monkeypatch, miner)
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="MULTI-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="MULTI-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     assert "next_eligible" in seen, "capture never fired, so this test asserted nothing"
@@ -321,7 +365,11 @@ def test_an_interior_filtered_row_shifts_the_retained_positions_exactly(tmp_path
     Captured, seen = _capture_eligibility(monkeypatch, miner)
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid="HOLE-USD", horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid="HOLE-USD",
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
 
     assert "next_eligible" in seen, "capture never fired, so this test asserted nothing"
