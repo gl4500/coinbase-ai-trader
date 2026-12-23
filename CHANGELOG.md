@@ -7,6 +7,11 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-22 - Bandit hook version explained (SWCFG-D12-PM)
+
+- AGENTS.md now records why the Bandit hook reports `2026.11.16.dev1`: pbr read this repo's git history
+  while the hook env was built inside a git hook run. The installed code is the 1.8.3 source; no rebuild.
+
 ### 2026-12-22 - Label provenance follow-ups
 
 - Mining requires an explicit supported label version, rejects mixed publications before fitting,

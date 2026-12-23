@@ -200,8 +200,9 @@ The `.secrets.baseline` covers tracked files only and is generated OFFLINE: `git
   `.coordination-runtime` (`tools/session_bridge/CLAUDE.md`).
 - Configured is not installed (observed 2026-12-01). The ruff hook reports 0.9.0, matching its rev. The bandit
   hook's source checkout is at the 1.8.3 tag's commit (`8ff25e07`), but the installed package reports
-  `2026.11.16.dev1`, not 1.8.3. Claim the source revision, not the release version; explaining that build
-  version is an open follow-up (SWCFG-D12-PM).
+  `2026.11.16.dev1`, not 1.8.3. Claim the source revision, not the release version. The build
+  version came from pbr reading this repo's git history (tag `2026.11.15.0247`) because the hook env was built
+  inside a git hook run; the installed code matches the source (SWCFG-D12-PM, explained 2026-12-22).
 - Known divergence (same date): `.hook-venv` and all four `.hook-cache` environments run Python 3.14.3, while
   CI runs 3.11. Rebuilding them on 3.11 is a tool install and needs operator authorization. Until then, CI is
   the authority for any interpreter-dependent result.
