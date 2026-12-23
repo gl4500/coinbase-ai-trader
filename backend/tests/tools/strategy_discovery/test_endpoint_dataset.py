@@ -26,6 +26,7 @@ and the version-wide causality blocker survives every successful load.
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -52,6 +53,24 @@ from tools.strategy_discovery.endpoint_records import CAUSALITY_BLOCKER  # noqa:
 from tools.strategy_discovery.labels import simulate_labels_with_endpoints  # noqa: E402
 
 _H = 3_600_000
+
+
+@pytest.mark.parametrize(
+    "version,required",
+    [
+        ("label_endpoint_v1", CAUSALITY_BLOCKER),
+        ("label_endpoint_causal_v2", "execution_fill_unverified"),
+    ],
+)
+def test_missing_blocker_diagnostic_names_the_required_version(
+    tmp_path: Path, version: str, required: str
+) -> None:
+    from dataclasses import replace
+
+    _, endpoints = _produce()
+    record = replace(endpoints[0], label_version=version, blockers=())
+    with pytest.raises(ValueError, match=required):
+        write_dataset(tmp_path, endpoints=[record], data_id=record.data_id)
 
 
 def test_c1_v1_identity_is_frozen_and_v2_identity_binds_opens() -> None:

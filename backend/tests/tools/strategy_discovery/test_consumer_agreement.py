@@ -112,7 +112,11 @@ def _miner_eligibility(monkeypatch, parquet_path):
     monkeypatch.setattr(miner, "fit_tree", capture)
     with pytest.raises(Captured):
         miner.mine_profiles_for_pid_horizon(
-            pid=_PID, horizon=_HORIZON, parquet_path=parquet_path, device="cpu"
+            expected_label_version="label_endpoint_v1",
+            pid=_PID,
+            horizon=_HORIZON,
+            parquet_path=parquet_path,
+            device="cpu",
         )
     assert "vector" in seen, "the miner never reached fit_tree, so nothing was compared"
     return seen["vector"]

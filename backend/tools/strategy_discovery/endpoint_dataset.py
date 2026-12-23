@@ -633,7 +633,7 @@ def _validated_header(endpoints: Sequence[Any], data_id: str) -> dict:
         if required_blocker not in tuple(endpoint.blockers):
             raise ValueError(
                 f"record {position} is missing the mandatory blocker "
-                f"{CAUSALITY_BLOCKER}; this label version is not causal and no record "
-                f"may be published as though it were"
+                f"{required_blocker}; label version {version!r} must retain its model "
+                f"limitation in every published record"
             )
     return header

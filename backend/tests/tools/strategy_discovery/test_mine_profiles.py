@@ -153,6 +153,7 @@ def test_mine_profiles_for_pid_horizon_returns_qualifying_leaves_only(tmp_path):
     publish_endpoints_for_frame(tmp_path, "FOO-USD", df, horizons=[24])
 
     profiles = mine_profiles_for_pid_horizon(
+        expected_label_version="label_endpoint_v1",
         pid="FOO-USD",
         horizon=24,
         parquet_path=parquet_path,
@@ -162,6 +163,7 @@ def test_mine_profiles_for_pid_horizon_returns_qualifying_leaves_only(tmp_path):
     assert len(profiles) >= 1
     assert all(p.n_folds_evaluated == 5 for p in profiles)
     assert all(p.validation_version == "chronological_distinct_folds_v2" for p in profiles)
+    assert all(p.label_version == "label_endpoint_v1" for p in profiles)
     winners = [p for p in profiles if p.avg_win >= 0.05 and p.cumulative_profit_deflated > 0]
     assert len(winners) >= 1, (
         f"no winners; got profiles: {[(p.avg_win, p.cumulative_profit_deflated) for p in profiles]}"
@@ -226,7 +228,9 @@ def test_miner_rejects_rows_out_of_published_order_instead_of_sorting_them(monke
     miner, parquet_path = _stub_mining_frame(monkeypatch, timestamps, publish=False)
 
     with pytest.raises(ValueError, match="ascending"):
-        miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )
 
 
 @pytest.mark.parametrize("kind", ["duplicate", "subhour", "null", "fractional"])
@@ -241,7 +245,9 @@ def test_miner_rejects_invalid_hourly_timestamps(monkeypatch, kind):
         ts[1] = np.nan if kind == "null" else ts[1] + 0.5
     miner, parquet_path = _stub_mining_frame(monkeypatch, ts, publish=False)
     with pytest.raises(ValueError, match="timestamp"):
-        miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )
 
 
 def test_miner_skips_outer_folds_without_usable_inner_history(monkeypatch, tmp_path, caplog):
@@ -264,7 +270,12 @@ def test_miner_skips_outer_folds_without_usable_inner_history(monkeypatch, tmp_p
 
     monkeypatch.setattr(miner, "fit_tree", forbidden)
     with caplog.at_level("WARNING"):
-        assert miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu") == []
+        assert (
+            miner.mine_profiles_for_pid_horizon(
+                "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+            )
+            == []
+        )
     assert "require 5 outer and 3 inner folds" in caplog.text, (
         f"expected the fold-history diagnostic, got: {caplog.text!r}. A 'fewer than 200 labeled "
         f"rows' message means the test returned before the guard it is about."
@@ -294,7 +305,9 @@ def test_miner_training_prefix_preserves_feature_label_alignment(monkeypatch, tm
 
     monkeypatch.setattr(miner, "fit_tree", capture)
     with pytest.raises(Captured):
-        miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )
 
 
 @pytest.mark.parametrize("n", [900, 1000, 6000])
@@ -307,7 +320,12 @@ def test_miner_requires_complete_comparable_fold_history(monkeypatch, caplog, n,
         pytest.fail("must reject insufficient fold history before fitting")
 
     monkeypatch.setattr(miner, "fit_tree", forbidden)
-    assert miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu") == []
+    assert (
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )
+        == []
+    )
     assert "insufficient history" in caplog.text.lower()
     assert "5 outer" in caplog.text
 
@@ -349,7 +367,9 @@ def test_multiple_leaves_in_one_period_count_as_one_fold(monkeypatch, passing_pe
         return [0.1] if period < passing_periods else [-0.2]
 
     monkeypatch.setattr(miner, "_replay_trades", replay)
-    profiles = miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+    profiles = miner.mine_profiles_for_pid_horizon(
+        "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+    )
     assert replay_calls == 20
     if passing_periods < 4:
         assert profiles == [], "several leaves from one period cannot satisfy the four-fold gate"
@@ -383,11 +403,15 @@ def test_miner_rejects_changed_feature_dtype_before_fitting(monkeypatch, tmp_pat
     monkeypatch.setattr(miner.torch, "tensor", downcast_features)
     monkeypatch.setattr(miner, "fit_tree", forbidden)
     with pytest.raises(ValueError, match="float64"):
-        miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )
 
 
 def test_miner_rejects_gapped_source_before_row_count_labels_can_overlap(monkeypatch):
     ts = np.arange(300, dtype="int64") * 7_200_000
     miner, parquet_path = _stub_mining_frame(monkeypatch, ts, publish=False)
     with pytest.raises(ValueError, match="contiguous hourly"):
-        miner.mine_profiles_for_pid_horizon("TEST", 168, parquet_path, device="cpu")
+        miner.mine_profiles_for_pid_horizon(
+            "TEST", 168, parquet_path, expected_label_version="label_endpoint_v1", device="cpu"
+        )

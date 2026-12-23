@@ -283,7 +283,21 @@ visible and a report satisfying six of nine cannot be summarised as passing.
 ## 4. What a compliant report looks like
 
 ```
-policy_identity   : <digest>          # rule + exit + sizing + costs
+policy_kind       : <static|predeclared_adaptive>
+policy_identity   : <digest>          # exact static rule OR adaptive procedure config,
+                                     # plus exit + holding + sizing + costs in either case
+adaptive_config   : <digest|not_applicable>  # window + refit cadence + hyperparameters + selection
+manifest_digest   : <digest>          # integrity identity; execution evidence remains separate
+manifest:
+  implementation_config: <digest>
+  ordered_feature_schema: <digest>
+  evaluation_data      : <digest>  boundaries=<start,end>
+  endpoint_publication : <digest|not_applicable>  label_version=<version|not_applicable>
+  exit_config          : <digest>
+  decision_exit_clocks : <definitions>
+  policy_freeze_time   : <timestamp>
+  information_cutoff   : <causal feature cutoff evidence>
+  holdout_access_log   : <record identity>
 report_version    : per_fold_v1
 deployment_eligible: false
 blockers          : [ ... any unmet requirement, by name ... ]
@@ -297,8 +311,18 @@ group_aggregate     : net=..  LABEL: property of the search, not of the policy
 baseline            : buy_and_hold  net=..  same capital, same costs
 equity_drawdown     : ..  # from the ledger curve
 peak_concurrent_exposure: per_pid={..}  aggregate=..
-holdout             : scored=<once|never>  at=<identity>
+holdout_campaign:
+  campaign_id       : <identity>
+  window_id         : <data identity + boundaries>
+  candidate_attempts: <count across all candidate identities using this window>
+  deterministic_reruns: <count>        # unchanged policy/data only, logged separately
+  outcome_first_access: <timestamp|never>
+  access_log        : <record identity>  # attempts, reruns, access, selection consequences
 ```
+
+These are placeholders, not measured evidence. A new policy identity does not reset a holdout
+window's campaign selection budget. The adaptive configuration identifies a procedure declared
+before evaluation; its fitted rules do not buy fresh access to the same window.
 
 `deployment_eligible` stays `false` while any blocker is present, consistent with the research-only
 gating already in place. Nothing in this specification is a route to setting it `true`; that requires

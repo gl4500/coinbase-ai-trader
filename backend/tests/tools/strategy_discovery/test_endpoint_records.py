@@ -50,6 +50,13 @@ _SOURCE = {0: 0, 1: _H, 2: 2 * _H, 3: 3 * _H, 4: 4 * _H}
 _DATA_ID = "sha256:frame-abc"
 
 
+def test_standalone_record_rejects_an_unknown_but_matching_label_version() -> None:
+    record = _endpoint(label_version="label_endpoint_unknown")
+    expected = _context(record, label_version=record.label_version)
+    with pytest.raises(ValueError, match="unsupported label_version"):
+        validate_endpoint(record, source_bar_starts=_SOURCE, expected=expected)
+
+
 @pytest.mark.parametrize("basis", ["assumed_trail_level", "assumed_gap_open"])
 def test_causal_v2_endpoint_uses_new_model_blocker_without_intrabar_order(basis: str) -> None:
     """Only v2 can attest lagged thresholds without the legacy high-before-low order."""

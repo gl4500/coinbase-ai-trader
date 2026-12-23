@@ -116,7 +116,8 @@ def _write_minimal_phase3(phase3_dir: Path, pids=None):
     if pids is not None:
         rows = [row for row in rows if row[0] in pids]
     df = pd.DataFrame(rows, columns=_PROFILE_COLUMNS)
-    df["schema_version"] = 3
+    df["schema_version"] = 4
+    df["label_version"] = "label_endpoint_v1"
     df["rule_version"] = "profile_rule_binding_v1"
     df["rule_digest"] = None
     df["validation_version"] = "chronological_distinct_folds_v2"

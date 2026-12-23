@@ -48,7 +48,8 @@ _PROFILE_COLUMNS = [
 
 def _write_profile_parquet(path: Path, rows):
     df = pd.DataFrame(rows, columns=_PROFILE_COLUMNS)
-    df["schema_version"] = 3
+    df["schema_version"] = 4
+    df["label_version"] = "label_endpoint_v1"
     df["rule_version"] = BINDING_VERSION
     df["rule_digest"] = None
     df["validation_version"] = "chronological_distinct_folds_v2"
@@ -325,7 +326,8 @@ def test_rejects_unverified_profiles_and_reports_exclusion_count(tmp_path, caplo
         horizon=24,
         leaf_id=0,
         rule_path_summary="x > 1",
-        schema_version=3,
+        schema_version=4,
+        label_version="label_endpoint_v1",
         rule_version=BINDING_VERSION,
         rule_digest=None,
         n_folds_passed_q0=5,
@@ -345,7 +347,8 @@ def test_invalid_pass_counts_are_rejected_without_truncation(tmp_path, passed):
         horizon=24,
         leaf_id=0,
         rule_path_summary="x > 1",
-        schema_version=3,
+        schema_version=4,
+        label_version="label_endpoint_v1",
         rule_version=BINDING_VERSION,
         rule_digest=None,
         n_folds_passed_q0=passed,
@@ -364,7 +367,8 @@ def _write_verified_rule_profile(path, copies=1):
         horizon=24,
         leaf_id=0,
         rule_path_summary="(root)",
-        schema_version=3,
+        schema_version=4,
+        label_version="label_endpoint_v1",
         rule_version=BINDING_VERSION,
         rule_digest=None,
         n_folds_passed_q0=5,
@@ -372,6 +376,21 @@ def _write_verified_rule_profile(path, copies=1):
         n_folds_evaluated=5,
     )
     pd.DataFrame([row] * copies).to_parquet(path / "profiles_h24.parquet", index=False)
+
+
+@pytest.mark.parametrize("version", [None, "label_endpoint_unknown"])
+def test_unversioned_or_unknown_label_profiles_are_not_inferred_as_legacy(
+    tmp_path: Path, version: str | None
+) -> None:
+    _write_verified_rule_profile(tmp_path)
+    _write_rule_paths_json(tmp_path / "rule_paths_h24.json", {"BTC-USD__0": "(root)"})
+    path = tmp_path / "profiles_h24.parquet"
+    frame = pd.read_parquet(path)
+    frame = frame.drop(columns="label_version")
+    if version is not None:
+        frame["label_version"] = version
+    frame.to_parquet(path, index=False)
+    assert load_all_profiles(tmp_path, horizons=[24]) == []
 
 
 @pytest.mark.parametrize(
@@ -390,6 +409,30 @@ def test_explicit_root_rule_remains_a_valid_profile(tmp_path):
     _write_verified_rule_profile(tmp_path)
     _write_rule_paths_json(tmp_path / "rule_paths_h24.json", {"BTC-USD__0": "(root)"})
     assert load_all_profiles(tmp_path, horizons=[24])[0].rule_path == "(root)"
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_profile_reader_preserves_v2_and_rejects_mixed_versions(
+    tmp_path: Path, mixed: bool
+) -> None:
+    _write_verified_rule_profile(tmp_path)
+    _write_rule_paths_json(tmp_path / "rule_paths_h24.json", {"BTC-USD__0": "(root)"})
+    path = tmp_path / "profiles_h24.parquet"
+    frame = pd.read_parquet(path)
+    frame["label_version"] = "label_endpoint_causal_v2"
+    if mixed:
+        other = frame.copy()
+        other["label_version"] = "label_endpoint_v1"
+        frame = pd.concat([frame, other], ignore_index=True)
+    frame.to_parquet(path, index=False)
+    if mixed:
+        with pytest.raises(ValueError, match="mixed label_version"):
+            load_all_profiles(tmp_path, horizons=[24])
+    else:
+        assert (
+            load_all_profiles(tmp_path, horizons=[24])[0].label_version
+            == "label_endpoint_causal_v2"
+        )
 
 
 def test_previous_leaf_count_provenance_is_excluded(tmp_path, caplog):

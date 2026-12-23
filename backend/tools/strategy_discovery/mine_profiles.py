@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from tools.strategy_discovery.endpoint_consumers import load_validated_endpoints
+from tools.strategy_discovery.labels import CAUSAL_LABEL_VERSION, LABEL_VERSION
 from tools.strategy_discovery.profit_split import (
     build_next_eligible_from_endpoints,
     walk_and_sum,
@@ -67,6 +68,14 @@ class LeafProfile:
     n_folds_evaluated: int = 0
     validation_version: str = "legacy_unverified"
     rule_binding: Optional[dict] = None
+    label_version: str = "legacy_unverified"
+
+
+def require_label_version(version: object) -> str:
+    """Reject absent or unknown campaign pins without inferring historical provenance."""
+    if not isinstance(version, str) or version not in (LABEL_VERSION, CAUSAL_LABEL_VERSION):
+        raise ValueError(f"unsupported or missing label_version: {version!r}")
+    return version
 
 
 def apply_deflation(raw: float, inner_cv_se: float, n_combos: int) -> Tuple[float, float]:
@@ -280,11 +289,17 @@ def _assign_leaves(root: TreeNode, features_subset: torch.Tensor) -> List[int]:
 def mine_profiles_for_pid_horizon(
     pid: str,
     horizon: int,
-    parquet_path,
+    parquet_path: str | os.PathLike[str],
     device: str = "cuda",
     seed: int = 42,
+    *,
+    expected_label_version: str | None = None,
 ) -> List[LeafProfile]:
     """End-to-end per-(pid, horizon) mining.
+
+    Require an explicit supported expected_label_version matching the validated
+    publication; raise ValueError before fitting on mismatch. Empty labels or
+    insufficient chronological history return no profiles.
 
     Steps:
       1. Load parquet → tensors on `device`.
@@ -301,6 +316,7 @@ def mine_profiles_for_pid_horizon(
     import pyarrow.parquet as _pq
     from pandas.api.types import is_integer_dtype
 
+    version = require_label_version(expected_label_version)
     df = _pq.read_table(parquet_path).to_pandas()
     label_col = f"label_h{int(horizon)}"
     if label_col not in df.columns:
@@ -324,6 +340,8 @@ def mine_profiles_for_pid_horizon(
     # a frame that validates IS the published artifact row for row; and `source_row_id` must
     # still be the original ordinals 0..n-1, which a filtered frame could never satisfy.
     validated = _require_published_endpoints(df, pid=pid, parquet_path=parquet_path)
+    if any(record.label_version != version for record in validated.records):
+        raise ValueError(f"{pid}: label_version differs from campaign pin {version!r}")
 
     # `isfinite`, not `dropna`: dropna KEEPS +/-inf (executed -- [0.1, nan, inf, -0.2].dropna()
     # returns [0.1, inf, -0.2]), while the publication selected its rows by isfinite. A row
@@ -501,6 +519,7 @@ def mine_profiles_for_pid_horizon(
                 chosen_min_leaf=fold_summaries[direction_key]["chosen_min_leaf"],
                 n_folds_evaluated=len(outer),
                 validation_version="chronological_distinct_folds_v2",
+                label_version=version,
                 rule_binding=bind_rule(
                     fold_summaries[direction_key]["machine_rule"],
                     pid=pid,
