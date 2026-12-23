@@ -9,8 +9,9 @@ Format: reverse-chronological by session date.
 
 ### 2026-12-22 - Bandit hook version explained (SWCFG-D12-PM)
 
-- AGENTS.md now records why the Bandit hook reports `2026.11.16.dev1`: pbr read this repo's git history
-  while the hook env was built inside a git hook run. The installed code is the 1.8.3 source; no rebuild.
+- AGENTS.md now records that the Bandit hook's `2026.11.16.dev1` metadata reflects this repo's git identity;
+  pbr likely inherited this repo's git context during the hook build (inferred, not reproduced). All 68
+  installed Bandit package Python files match the configured 1.8.3-tag source; no rebuild.
 
 ### 2026-12-22 - Label provenance follow-ups
 
