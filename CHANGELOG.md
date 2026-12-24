@@ -7,6 +7,13 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
+
+- Dev-only frontend dependency. Dependabot #48 (to 10.5.4) conflicts with the current lockfile; this
+  regenerates the lock with `npm install --package-lock-only` (newest 10.x is 10.7.1). The browserslist
+  data chain (browserslist, caniuse-lite, baseline-browser-mapping, electron-to-chromium, node-releases,
+  update-browserslist-db) moves with it; no packages added or removed.
+
 ### 2026-12-24 - gitleaks-action v2.3.9 -> v3.0.0, full-SHA pinned (replaces Dependabot #34)
 
 - Secret scan step in the required Security gate. v3 changes only the action runtime (Node 20 -> 24); the
