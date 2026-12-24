@@ -212,7 +212,42 @@ Multiple independent Claude sessions should not consume this same role mailbox.
   trust a new hook once. `python install_hooks.py --uninstall` removes only bridge entries.
 - MCP: Claude local project config and Codex user config, registered using their CLIs.
 
-Dependencies are pinned in pyproject.toml and uv.lock. To reinstall:
+Dependencies are pinned in pyproject.toml and uv.lock. This project supports Python
+>=3.11,<3.14 (operator-delegated joint decision, 2026-12-24); the generic CrewAI
+reference's upstream >=3.10 floor is not the bridge project's supported range.
+The observed operational interpreter remains Python 3.11.13, unchanged by a lock PR.
+
+The lock tool is exactly uv==0.11.33 (`tool.uv.required-version`); a tool accepting
+an older lock does not establish which generator originally wrote it. This change
+regenerates the recorded graph with that declared tool, targeting aiohttp 3.14.4,
+OpenTelemetry API/SDK 1.45.2 with semantic conventions 0.66b2, and certifi 2026.10.18.
+The removed Python 3.10 branches are no longer supported; ONNX Runtime 1.30.0 stays
+unchanged on the retained range. CrewAI 1.15.22 and MCP 1.28.1 direct pins stay fixed.
+
+`.github/workflows/bridge-tests.yml` uses Windows Python 3.11 and uv 0.11.33 in an ephemeral
+runner, checks lock freshness, then installs with `--frozen --no-dev --no-install-project`
+into `RUNNER_TEMP/bridge-venv`. It runs the bridge tests through that environment,
+including isolated mailbox/MCP transports and dependency smoke tests. It never
+syncs the operational environment or installs agent hooks. This separate job is
+outside the required Security gate; reviewers check its exact-head result for bridge
+dependency PRs. Existing path/session fixtures assume Windows, matching the only
+observed operational platform; the full Linux suite does not pass those fixtures.
+Linux and Python 3.12/3.13 are not end-to-end validated by this job. Local validation
+uses the same commands with an explicitly isolated environment in an author worktree.
+
+Lock regeneration command (from the repo root, using the declared uv binary):
+
+```text
+uv lock --project tools/session_bridge --no-python-downloads --python <existing-3.11-python> --default-index https://pypi.org/simple --upgrade-package aiohttp==3.14.4 --upgrade-package opentelemetry-api==1.45.2 --upgrade-package opentelemetry-sdk==1.45.2 --upgrade-package opentelemetry-semantic-conventions==0.66b2 --upgrade-package certifi==2026.10.18
+```
+
+The targeted versions are exact lock entries, not new direct manifest dependencies.
+[uv's lock/sync documentation](https://docs.astral.sh/uv/concepts/projects/sync/)
+distinguishes `lock --check` freshness from `--frozen` (which does not update the lock).
+CA-bundle loading and a local span/session smoke test do not prove all external TLS,
+telemetry or HTTP behavior unchanged. Built-in CrewAI observability is preserved.
+
+Reinstalling the operational bridge remains a separate operator action:
 
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = 'C:\Users\gl450\polymarket_app\.coordination-runtime'
