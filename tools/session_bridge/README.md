@@ -224,13 +224,15 @@ OpenTelemetry API/SDK 1.45.2 with semantic conventions 0.66b2, and certifi 2026.
 The removed Python 3.10 branches are no longer supported; ONNX Runtime 1.30.0 stays
 unchanged on the retained range. CrewAI 1.15.22 and MCP 1.28.1 direct pins stay fixed.
 
-`.github/workflows/bridge-tests.yml` uses Python 3.11 and uv 0.11.33 in an ephemeral
+`.github/workflows/bridge-tests.yml` uses Windows Python 3.11 and uv 0.11.33 in an ephemeral
 runner, checks lock freshness, then installs with `--frozen --no-dev --no-install-project`
-into `runner.temp/bridge-venv`. It runs the bridge tests through that environment,
+into `RUNNER_TEMP/bridge-venv`. It runs the bridge tests through that environment,
 including isolated mailbox/MCP transports and dependency smoke tests. It never
 syncs the operational environment or installs agent hooks. This separate job is
 outside the required Security gate; reviewers check its exact-head result for bridge
-dependency PRs. Python 3.12/3.13 are not end-to-end tested by this job. Local validation
+dependency PRs. Existing path/session fixtures assume Windows, matching the only
+observed operational platform; the full Linux suite does not pass those fixtures.
+Linux and Python 3.12/3.13 are not end-to-end validated by this job. Local validation
 uses the same commands with an explicitly isolated environment in an author worktree.
 
 Lock regeneration command (from the repo root, using the declared uv binary):

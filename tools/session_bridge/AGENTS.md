@@ -8,8 +8,8 @@ The repository root `AGENTS.md` applies here in full. This file adds what is spe
 This bridge project requires Python >=3.11,<3.14 and uv==0.11.33, declared in
 `pyproject.toml`. The generic CrewAI reference below still describes its upstream
 Python >=3.10 floor; that does not extend this project's supported range. The
-dedicated frozen-dependency workflow tests Python 3.11; 3.12/3.13 remain declared
-but are not covered by that single-version job. Keep validation environments
+dedicated frozen-dependency workflow tests Windows Python 3.11, the observed platform;
+Linux and Python 3.12/3.13 are not end-to-end covered by that job. Keep validation environments
 separate from the operational `.coordination-runtime`; preserve built-in observability defaults.
 
 ## Read before bridge work

@@ -58,12 +58,21 @@ class DependencyContractTests(unittest.TestCase):
         workflow = _BRIDGE.parents[1] / ".github/workflows/bridge-tests.yml"
         job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["bridge-tests"]
         self.assertEqual(
-            set(job["env"]["PYTHONPATH"].split(":")),
+            set(job["env"]["PYTHONPATH"].split(";")),
             {
                 "${{ github.workspace }}/tools/session_bridge/src",
                 "${{ github.workspace }}/tools/session_bridge",
             },
         )
+
+    def test_ci_target_matches_observed_windows_runtime(self) -> None:
+        import yaml
+
+        workflow = _BRIDGE.parents[1] / ".github/workflows/bridge-tests.yml"
+        job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["bridge-tests"]
+        self.assertEqual(job["runs-on"], "windows-latest")
+        self.assertEqual(job["defaults"]["run"]["shell"], "bash")
+        self.assertIn('/Scripts/python.exe"', "\n".join(s.get("run", "") for s in job["steps"]))
 
 
 class InstalledDependencyTests(unittest.TestCase):

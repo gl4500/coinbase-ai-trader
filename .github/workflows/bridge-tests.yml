@@ -16,11 +16,14 @@ permissions:
 
 jobs:
   bridge-tests:
-    name: Bridge tests (Python 3.11, frozen)
-    runs-on: ubuntu-latest
+    name: Bridge tests (Windows Python 3.11, frozen)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     env:
       UV_PYTHON_DOWNLOADS: never
-      PYTHONPATH: ${{ github.workspace }}/tools/session_bridge/src:${{ github.workspace }}/tools/session_bridge
+      PYTHONPATH: ${{ github.workspace }}/tools/session_bridge/src;${{ github.workspace }}/tools/session_bridge
       PYTHONUTF8: "1"
     steps:
       - name: Configure isolated runtime paths on the runner
@@ -38,6 +41,6 @@ jobs:
       - name: Install frozen dependencies into isolated environment
         run: uv sync --frozen --no-dev --no-install-project --no-python-downloads --project tools/session_bridge
       - name: Check installed dependency consistency
-        run: uv pip check --python "$UV_PROJECT_ENVIRONMENT/bin/python"
+        run: uv pip check --python "$UV_PROJECT_ENVIRONMENT/Scripts/python.exe"
       - name: Run bridge transport and dependency contract tests
         run: uv run --frozen --no-sync --project tools/session_bridge python -m unittest discover -s tools/session_bridge/tests -v
