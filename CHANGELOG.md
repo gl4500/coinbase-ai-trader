@@ -7,6 +7,11 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
+
+- Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old
+  CI layout. The local app `.venv` already has cryptography 50.0.0, so the floor matches what runs.
+
 ### 2026-12-24 - fastapi 0.141.1 -> 0.163.2 (Snyk SNYK-PYTHON-FASTAPI-23787148)
 
 - Fixes the HIGH "Inefficient Algorithmic Complexity" finding Snyk reported in fastapi 0.141.1 (scanner's
