@@ -7,6 +7,11 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - gitleaks-action v2.3.9 -> v3.0.0, full-SHA pinned (replaces Dependabot #34)
+
+- Secret scan step in the required Security gate. v3 changes only the action runtime (Node 20 -> 24); the
+  release states no input, output or behaviour changes. Pinned to the v3.0.0 release commit e0c47f4f.
+
 ### 2026-12-23 - CI actions bumped to current majors, still SHA-pinned
 
 - checkout v7.0.1, setup-python v7.1.0, setup-node v7.2.0, upload-artifact v7.0.2 and download-artifact
