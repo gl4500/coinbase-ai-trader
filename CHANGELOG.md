@@ -7,6 +7,13 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
+
+- Dev-only frontend dependency. Dependabot #48 (to 10.5.4) conflicts with the current lockfile; this
+  regenerates the lock with `npm install --package-lock-only` (newest 10.x is 10.7.1). The browserslist
+  data chain (browserslist, caniuse-lite, baseline-browser-mapping, electron-to-chromium, node-releases,
+  update-browserslist-db) moves with it; no packages added or removed.
+
 ### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
 
 - Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old
