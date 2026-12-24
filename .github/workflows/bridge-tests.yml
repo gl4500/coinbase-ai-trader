@@ -19,12 +19,14 @@ jobs:
     name: Bridge tests (Python 3.11, frozen)
     runs-on: ubuntu-latest
     env:
-      UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/bridge-venv
-      UV_CACHE_DIR: ${{ runner.temp }}/bridge-uv-cache
       UV_PYTHON_DOWNLOADS: never
       PYTHONPATH: ${{ github.workspace }}/tools/session_bridge/src:${{ github.workspace }}/tools/session_bridge
       PYTHONUTF8: "1"
     steps:
+      - name: Configure isolated runtime paths on the runner
+        run: |
+          echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/bridge-venv" >> "$GITHUB_ENV"
+          echo "UV_CACHE_DIR=$RUNNER_TEMP/bridge-uv-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

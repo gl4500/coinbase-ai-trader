@@ -38,8 +38,12 @@ class DependencyContractTests(unittest.TestCase):
 
         workflow = _BRIDGE.parents[1] / ".github/workflows/bridge-tests.yml"
         job = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["bridge-tests"]
-        self.assertEqual(job["env"]["UV_PROJECT_ENVIRONMENT"], "${{ runner.temp }}/bridge-venv")
+        for value in job["env"].values():
+            self.assertNotRegex(str(value), r"\$\{\{\s*runner\.")
         commands = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/bridge-venv", commands)
+        self.assertIn("UV_CACHE_DIR=$RUNNER_TEMP/bridge-uv-cache", commands)
+        self.assertIn('>> "$GITHUB_ENV"', commands)
         self.assertIn("uv==0.11.33", commands)
         self.assertIn("uv lock --check --offline", commands)
         self.assertIn("uv sync --frozen --no-dev --no-install-project", commands)
