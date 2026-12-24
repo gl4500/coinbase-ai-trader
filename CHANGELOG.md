@@ -7,6 +7,12 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-23 - CI actions bumped to current majors, still SHA-pinned
+
+- checkout v7.0.1, setup-python v7.1.0, setup-node v7.2.0, upload-artifact v7.0.2 and download-artifact
+  v8.0.2, each pinned to its full release-commit SHA. Replaces Dependabot PRs #38 #41 #44 #35, which used
+  mutable tags. gitleaks-action (#34, required Security gate) is left for a separate PR.
+
 ### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
 
 - Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old
