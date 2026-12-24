@@ -7,11 +7,14 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
-### 2026-12-24 - Review rule: lighter re-check for small wording fixes
+### 2026-12-24 - Collected changes
 
-- AGENTS.md peer review: when the reviewer supplies exact replacement text for a few-line docs/comment/
-  CHANGELOG defect and the author applies it verbatim, the re-check covers only that delta (operator-agreed
-  2026-12-24 to cut review round-trips). Code, tests, config and dependencies keep a normal review.
+<!-- changelog-fragment: workflow-changelog-fragments sha256:8289e4adfd8d1ae54d5688e99d68ddef63802bd054ae6a27dd806e95451277d7 -->
+- Replace shared-header changelog edits with per-PR immutable notes and deterministic,
+  explicit collection. A stdlib validator checks note format, retained content identity
+  and PR coverage in a separate advisory CI job, outside the required Security gate
+  and skipped for Dependabot. Collection previews by default and writes only with `--write`.
+  Combined notes reach main through a reviewed aggregation PR and operator merge.
 
 ### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
 
