@@ -237,6 +237,8 @@ jobs:
     needs: secret-scan
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -246,6 +248,34 @@ jobs:
         run: ruff check backend/ --output-format=github
       - name: Ruff format check
         run: ruff format --check backend/
+      - name: Changelog tooling lint and format
+        run: |
+          ruff check tools/changelog_fragments.py
+          ruff format --check tools/changelog_fragments.py
+
+  changelog-fragments:
+    name: Changelog fragments (advisory)
+    runs-on: ubuntu-latest
+    needs: secret-scan
+    if: github.actor != 'dependabot[bot]'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Validate changelog fragments
+        env:
+          CHANGELOG_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            python tools/changelog_fragments.py validate --base "$CHANGELOG_BASE_SHA"
+          else
+            python tools/changelog_fragments.py validate
+          fi
 
   # ── 6b. Dependency audit (SCA) — pip-audit + npm audit ───────────────────────
   # Advisory (|| true): surfaces known-CVE dependencies without blocking PRs on

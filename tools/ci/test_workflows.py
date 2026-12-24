@@ -66,6 +66,23 @@ class PerPushPipelineTests(unittest.TestCase):
             ["secret-scan", "sast-python", "test-backend", "frontend-build", "lint-python"],
         )
 
+    def test_missing_changelog_note_is_advisory_and_dependabot_is_exempt(self) -> None:
+        jobs = self.ci["jobs"]
+        validators = {
+            name: job
+            for name, job in jobs.items()
+            if "changelog_fragments.py validate" in _run_text(job)
+        }
+        self.assertEqual(len(validators), 1)
+        name, job = next(iter(validators.items()))
+        required = set(jobs["security-gate"]["needs"])
+        self.assertNotIn(name, required)
+        for dependency in required:
+            needs = jobs[dependency].get("needs", [])
+            self.assertNotIn(name, [needs] if isinstance(needs, str) else needs)
+        self.assertIn("advisory", job["name"].lower())
+        self.assertEqual(job["if"], "github.actor != 'dependabot[bot]'")
+
 
 class SnykWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
