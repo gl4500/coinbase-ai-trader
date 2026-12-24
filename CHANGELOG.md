@@ -7,6 +7,12 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - Review rule: lighter re-check for small wording fixes
+
+- AGENTS.md peer review: when the reviewer supplies exact replacement text for a few-line docs/comment/
+  CHANGELOG defect and the author applies it verbatim, the re-check covers only that delta (operator-agreed
+  2026-12-24 to cut review round-trips). Code, tests, config and dependencies keep a normal review.
+
 ### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
 
 - Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old

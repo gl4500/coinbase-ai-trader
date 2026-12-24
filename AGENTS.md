@@ -139,6 +139,10 @@ and an operator "merge it" are not enough on their own.
 - Any later commit or rebase (including review fixes) is reported to the reviewer with the new SHA
   and the delta. The reviewer must confirm that approval still applies before merge. A mechanical
   rebase or docs-only delta can get a brief check; it need not rerun unrelated tests.
+- Small wording fixes: for a defect confined to a few lines of docs, comments or CHANGELOG, the reviewer
+  gives the exact replacement text (a GitHub suggestion or the mailbox). If the author applies it verbatim
+  and changes nothing else, the re-check covers only that delta; the approval still names the new SHA.
+  Code, tests, config and dependency changes always get a normal review.
 - Only the operator can waive the review, explicitly. Record the waiver in the PR description.
 
 Operator rule, 2026-10-11, after PRs #96 and #98 were merged without a completed Codex review.
