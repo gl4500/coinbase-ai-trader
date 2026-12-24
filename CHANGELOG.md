@@ -13,6 +13,15 @@ Format: reverse-chronological by session date.
   v8.0.2, each pinned to its full release-commit SHA. Replaces Dependabot PRs #38 #41 #44 #35, which used
   mutable tags. gitleaks-action (#34, required Security gate) is left for a separate PR.
 
+### 2026-12-24 - fastapi 0.141.1 -> 0.163.2 (Snyk SNYK-PYTHON-FASTAPI-23787148)
+
+- Fixes the HIGH "Inefficient Algorithmic Complexity" finding Snyk reported in fastapi 0.141.1 (scanner's
+  recommended fix version). Compared with 0.141.1, fastapi 0.163.2 adds direct requirements anyio>=4.1.0
+  and opentelemetry-api>=1.44.0 and raises its Python floor from 3.10 to 3.11; starlette>=1.3.1 and
+  pydantic==2.9.2 still satisfy its floors. Manifest only:
+  the live 8001 `.venv` still runs 0.141.1 until the operator approves an install and restart.
+  httpx 0.27.2 (SNYK-PYTHON-HTTPX-23352778) has no fix and is unchanged.
+
 ### 2026-12-22 - Bandit hook version explained (SWCFG-D12-PM)
 
 - AGENTS.md now records that the Bandit hook's `2026.11.16.dev1` metadata reflects this repo's git identity;
