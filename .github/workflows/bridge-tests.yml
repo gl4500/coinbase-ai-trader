@@ -1,0 +1,41 @@
+name: Bridge frozen dependencies
+
+on:
+  push:
+    paths:
+      - "tools/session_bridge/**"
+      - ".github/workflows/bridge-tests.yml"
+  pull_request:
+    paths:
+      - "tools/session_bridge/**"
+      - ".github/workflows/bridge-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge-tests:
+    name: Bridge tests (Python 3.11, frozen)
+    runs-on: ubuntu-latest
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/bridge-venv
+      UV_CACHE_DIR: ${{ runner.temp }}/bridge-uv-cache
+      UV_PYTHON_DOWNLOADS: never
+      PYTHONPATH: ${{ github.workspace }}/tools/session_bridge/src:${{ github.workspace }}/tools/session_bridge
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install declared lock tool in the ephemeral runner
+        run: python -m pip install --disable-pip-version-check uv==0.11.33
+      - name: Check manifest and lock freshness without updating
+        run: uv lock --check --offline --no-python-downloads --project tools/session_bridge
+      - name: Install frozen dependencies into isolated environment
+        run: uv sync --frozen --no-dev --no-install-project --no-python-downloads --project tools/session_bridge
+      - name: Check installed dependency consistency
+        run: uv pip check --python "$UV_PROJECT_ENVIRONMENT/bin/python"
+      - name: Run bridge transport and dependency contract tests
+        run: uv run --frozen --no-sync --project tools/session_bridge python -m unittest discover -s tools/session_bridge/tests -v
