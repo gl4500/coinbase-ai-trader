@@ -7,6 +7,11 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
+
+- Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old
+  CI layout. The local app `.venv` already has cryptography 50.0.0, so the floor matches what runs.
+
 ### 2026-12-22 - Bandit hook version explained (SWCFG-D12-PM)
 
 - AGENTS.md now records that the Bandit hook's `2026.11.16.dev1` metadata reflects this repo's git identity;
