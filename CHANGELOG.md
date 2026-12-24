@@ -13,6 +13,12 @@ Format: reverse-chronological by session date.
   v8.0.2, each pinned to its full release-commit SHA. Replaces Dependabot PRs #38 #41 #44 #35, which used
   mutable tags. gitleaks-action (#34, required Security gate) is left for a separate PR.
 
+### 2026-12-22 - Bandit hook version explained (SWCFG-D12-PM)
+
+- AGENTS.md now records that the Bandit hook's `2026.11.16.dev1` metadata reflects this repo's git identity;
+  pbr likely inherited this repo's git context during the hook build (inferred, not reproduced). All 68
+  installed Bandit package Python files match the configured 1.8.3-tag source; no rebuild.
+
 ### 2026-12-22 - Label provenance follow-ups
 
 - Mining requires an explicit supported label version, rejects mixed publications before fitting,
