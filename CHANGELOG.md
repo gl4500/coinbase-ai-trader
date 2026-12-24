@@ -7,6 +7,14 @@ Format: reverse-chronological by session date.
 
 ## Unreleased
 
+### 2026-12-24 - Collected changes
+
+<!-- changelog-fragment: workflow-changelog-fragments sha256:9cffde034c3c567f0509a0af4da4ff4471d15edf3d21557e7af0a22390b7b4a4 -->
+- Replace shared-header changelog edits with per-PR immutable notes and deterministic,
+  explicit collection. A stdlib validator checks note format, retained content identity
+  and PR coverage in CI; collection previews by default and writes only with `--write`.
+  Combined notes reach main through a reviewed aggregation PR and operator merge.
+
 ### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
 
 - Dev-only frontend dependency. Dependabot #48 (to 10.5.4) conflicts with the current lockfile; this

@@ -110,9 +110,11 @@ security: security hardening, secret scanning
 Every commit that changes behavior includes both the implementation file and its test file;
 `docs:` commits are exempt (see TDD Workflow).
 `Co-Authored-By` line required (added automatically by Claude Code).
-Update `CHANGELOG.md` in the same commit as the feature or fix. One exception: when a parallel
-agent's staged work makes the shared `CHANGELOG.md` unsafe to stage, commit it in the immediately
-following commit and say so in the code commit's message. Never leave it for an arbitrary later commit.
+Add a unique `changelog.d/<id>.md` fragment in the same commit as each change (documentation
+included), following [changelog.d/README.md](changelog.d/README.md). Do not edit the shared
+`CHANGELOG.md` header in ordinary feature/fix PRs. Combine retained fragments through an explicit,
+peer-reviewed CHANGELOG-only aggregation PR from main; the operator merges it. A CHANGELOG-only
+collection or wording correction needs no new fragment. CI validates notes but never pushes to main.
 
 ### Branch discipline — always use a fresh clean branch
 
