@@ -8,9 +8,12 @@ same commit as the change. Documentation PRs also include a fragment.
 
 Fragments are immutable after merge and stay in the repository. Add another
 fragment for a correction. This avoids parallel PRs editing the same changelog
-header. CI validates fragment format, retained content markers and a new fragment
-on each PR. A PR changing only `CHANGELOG.md` is permitted for collection or a
-reviewed wording correction. CI does not write files or push to main.
+header. A separate advisory CI job validates fragment format, retained content
+markers and a new fragment on authored PRs. It is outside the required Security
+gate and skips `dependabot[bot]`; automated dependency PRs can get their notes in
+a reviewer-authored companion PR. A PR changing only `CHANGELOG.md` is permitted
+for collection or a reviewed wording correction. CI does not write files or push
+to main. Making the advisory job required needs a separate operator decision.
 
 From the checkout being reviewed, run with the declared project Python 3.11:
 

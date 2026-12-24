@@ -9,10 +9,11 @@ Format: reverse-chronological by session date.
 
 ### 2026-12-24 - Collected changes
 
-<!-- changelog-fragment: workflow-changelog-fragments sha256:9cffde034c3c567f0509a0af4da4ff4471d15edf3d21557e7af0a22390b7b4a4 -->
+<!-- changelog-fragment: workflow-changelog-fragments sha256:8289e4adfd8d1ae54d5688e99d68ddef63802bd054ae6a27dd806e95451277d7 -->
 - Replace shared-header changelog edits with per-PR immutable notes and deterministic,
   explicit collection. A stdlib validator checks note format, retained content identity
-  and PR coverage in CI; collection previews by default and writes only with `--write`.
+  and PR coverage in a separate advisory CI job, outside the required Security gate
+  and skipped for Dependabot. Collection previews by default and writes only with `--write`.
   Combined notes reach main through a reviewed aggregation PR and operator merge.
 
 ### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
