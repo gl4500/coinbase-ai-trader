@@ -13,6 +13,24 @@ Format: reverse-chronological by session date.
   CHANGELOG defect and the author applies it verbatim, the re-check covers only that delta (operator-agreed
   2026-12-24 to cut review round-trips). Code, tests, config and dependencies keep a normal review.
 
+### 2026-12-24 - autoprefixer 10.4.27 -> 10.7.1 (replaces Dependabot #48)
+
+- Dev-only frontend dependency. Dependabot #48 (to 10.5.4) conflicts with the current lockfile; this
+  regenerates the lock with `npm install --package-lock-only` (newest 10.x is 10.7.1). The browserslist
+  data chain (browserslist, caniuse-lite, baseline-browser-mapping, electron-to-chromium, node-releases,
+  update-browserslist-db) moves with it; no packages added or removed.
+
+### 2026-12-24 - gitleaks-action v2.3.9 -> v3.0.0, full-SHA pinned (replaces Dependabot #34)
+
+- Secret scan step in the required Security gate. v3 changes only the action runtime (Node 20 -> 24); the
+  release states no input, output or behaviour changes. Pinned to the v3.0.0 release commit e0c47f4f.
+
+### 2026-12-23 - CI actions bumped to current majors, still SHA-pinned
+
+- checkout v7.0.1, setup-python v7.1.0, setup-node v7.2.0, upload-artifact v7.0.2 and download-artifact
+  v8.0.2, each pinned to its full release-commit SHA. Replaces Dependabot PRs #38 #41 #44 #35, which used
+  mutable tags. gitleaks-action (#34, required Security gate) is left for a separate PR.
+
 ### 2026-12-24 - cryptography floor raised to >=50.0.0 (replaces Dependabot #39)
 
 - Same one-line change as Dependabot #39, which did not respond to a rebase request and still has the old
