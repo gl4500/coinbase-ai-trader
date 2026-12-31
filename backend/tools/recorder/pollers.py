@@ -21,6 +21,7 @@ DERIBIT = "https://www.deribit.com/api/v2/public"
 INTX = "https://api.international.coinbase.com/api/v1"
 COINBASE = "https://api.coinbase.com/api/v3/brokerage/market"
 DAY_S, EIGHT_H_S = 86400, 28800
+COINBASE_PERPS = {"BIP": "BIP-20DEC30-CDE", "ETP": "ETP-20DEC30-CDE"}
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,10 @@ def default_polls() -> tuple:
                 f"deribit_instruments_{coin}", f"{DERIBIT}/get_instruments?currency={coin}", DAY_S
             ),
         ]
+    polls += [
+        Poll(f"coinbase_perp_{short}", f"{COINBASE}/products/{product}", 300)
+        for short, product in COINBASE_PERPS.items()
+    ]
     polls += [
         Poll("okx_instruments_swap", f"{OKX}/public/instruments?instType=SWAP", DAY_S),
         Poll("intx_instruments", f"{INTX}/instruments", DAY_S),

@@ -1,4 +1,4 @@
-"""Entry point:  python -m tools.recorder.run [--out DIR] [--products BTC-USD,ETH-USD]
+"""Entry point:  python -m tools.recorder.run [--out DIR] [--products BTC-USD,ETH-USD,...]
 
 Standalone and read-only. A storage failure is fatal: the run stops with a nonzero exit and a
 stderr message rather than continuing as if data were being kept.
@@ -18,10 +18,11 @@ from pathlib import Path
 from tools.recorder.coinbase_ws import CHANNELS, run_coinbase_ws
 from tools.recorder.health import MIN_FREE_BYTES, run_health
 from tools.recorder.lock import WriterLock
-from tools.recorder.pollers import default_polls, make_http_get, run_poller
+from tools.recorder.pollers import COINBASE_PERPS, default_polls, make_http_get, run_poller
 from tools.recorder.store import SegmentStore, StoreError, envelope, recover_incomplete
 
 DEFAULT_OUT = Path(r"C:\Users\gl450\market_recorder_data")
+DEFAULT_PRODUCTS = ",".join(["BTC-USD", "ETH-USD", *COINBASE_PERPS.values()])
 WS_STREAMS = {"level2": "l2_data", "market_trades": "market_trades", "heartbeats": "heartbeats"}
 
 
@@ -129,7 +130,7 @@ async def run_flusher(store, stop: asyncio.Event, interval_s: float = 1.0) -> No
 def cli(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Standalone read-only market data recorder")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--products", default="BTC-USD,ETH-USD")
+    ap.add_argument("--products", default=DEFAULT_PRODUCTS)
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     products = [p.strip() for p in args.products.split(",") if p.strip()]
