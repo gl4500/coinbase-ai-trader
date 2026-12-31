@@ -127,3 +127,17 @@ def test_run_poller_polls_immediately_and_stops(tmp_path):
     asyncio.run(go())
     store.close()
     assert calls == ["https://example/f"] and len(_recs(tmp_path)) == 1
+
+
+def test_default_polls_include_coinbase_nano_perp_product_details_every_5_minutes():
+    """BIP/ETP per-product details carry funding_rate, index_price and margin (public endpoint)."""
+    polls = {p.name: p for p in default_polls()}
+    for name, product in (
+        ("coinbase_perp_BIP", "BIP-20DEC30-CDE"),
+        ("coinbase_perp_ETP", "ETP-20DEC30-CDE"),
+    ):
+        assert (
+            polls[name].url
+            == f"https://api.coinbase.com/api/v3/brokerage/market/products/{product}"
+        )
+        assert polls[name].interval_s == 300
