@@ -292,6 +292,8 @@ class TestCoinbaseCNNAgent:
         """Second call within TTL reuses cached CNN prob — no candle fetch."""
         import time
 
+        # Same model as the scan: an earlier test may leave a real disk model loaded.
+        agent._cache_model_digest = agent._model_identity()
         agent._cache["BTC-USD"] = (0.75, time.time(), {})
 
         mock_get_candles = AsyncMock(return_value=_make_candles(80))
