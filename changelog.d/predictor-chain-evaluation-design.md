@@ -1,0 +1,9 @@
+- Adds the approved design for evaluating predictor chains (a fixed sequence of algorithms
+  decided from reasoning, then tested once): a two-stage hashed registration, offline step
+  checks, an unscored plumbing check and one scored forward paper trial in a separate harness
+  with its own database, never the live backend.
+- Failed chains stay failed; a changed sequence is a new registration tested on new data with a
+  tighter bar and a per-family attempt budget. Missing data never counts as cash.
+- The first chain planned is the futures funding-sign rule on the Coinbase nano perpetuals; its
+  rule and thresholds are not fixed until the recorder's development period ends. Design only:
+  no code, trading or backend change.
