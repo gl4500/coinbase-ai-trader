@@ -150,11 +150,14 @@ never scored.
 - **Significance budget.** Terms: the significance level is alpha; the confidence level is 1 - alpha.
   Each family has a family significance level alpha_F (default 0.05), split into a fixed allocation
   frozen in the root claim, with the allocations summing to at most alpha_F. The default is
-  alpha_F / 3 for each of the 3 attempts. A scored rerun (6.4) spends from the same allocation as the
-  attempt it reruns: the attempt's allocation is split between the two runs in advance (default:
-  half each), so a rerun never adds significance. This bounds the chance of any false pass within
-  one family at alpha_F. It does not bound error across families; the global trial count (12.5) is
-  disclosure only. An operator extension past 3 attempts must name its new allocation before any
+  alpha_F / 3 for each of the 3 attempts. Each attempt's allocation is split into two run shares,
+  frozen before that attempt's first G3 start: one for the original run and one for its possible
+  rerun (6.4). The default is alpha_F / 6 each. Unused shares expire; nothing is split, moved or
+  recycled after an outcome is seen, and re-scoping a claim cannot reuse an allocation. The run
+  index (7.0) records each share as reserved, spent or expired. The arithmetic bounds the chance of
+  any false pass within one family at alpha_F, conditional on each run's test having its stated
+  size (see the pass bar). It does not bound error across families; the global trial count (12.5)
+  is disclosure only. An operator extension past 3 attempts must name its new allocation before any
   new data is collected, and the family's stated error bound then becomes the new total.
 - **Pass bar (executable test).** With alpha_k the run's allocation, both of these must hold:
   1. the mean daily net excess return over cash is positive: a one-sided moving-block bootstrap
@@ -162,8 +165,26 @@ never scored.
   2. the mean daily paired difference against the named baseline is positive, by the same test at
      the same alpha_k.
   Requiring both (an intersection-union test) keeps the false-pass chance at or below alpha_k
-  without splitting it. The registration fixes the block length for serial dependence, the number
-  of resamples and the seed.
+  without splitting it, if each component test has its stated size.
+- **What the test does and does not guarantee.** The lower bound is a moving-block bootstrap
+  percentile bound on the mean. Its level is nominal and model-conditional: it holds approximately
+  under stationarity, weak serial dependence and finite variance, with enough independent blocks
+  and enough observed tail behaviour. It is not a finite-sample guarantee. A strategy that earns a
+  little most days and rarely loses a lot can show no loss in a short trial; resampling cannot
+  reveal losses that never occurred, so the bound would wrongly pass. The design therefore requires:
+  1. the construction is registered exactly: block scheme and length, resamples, seed and the
+     percentile rule;
+  2. degeneracy gates, applied before the pass bar: a minimum number of scored days, a minimum
+     number of blocks (days / block length), and a non-degenerate series (a minimum count of
+     losing days and a non-zero spread); failing a gate gives "insufficient evidence", never a pass;
+  3. size and power validation before G3: on preregistered null stress models (mean excess return
+     at or below zero, including serial dependence and rare large losses calibrated to development
+     data and to the chain's own worst plausible loss), the registered test at the registered
+     trial length must show a simulated false-pass rate at or below alpha_k within stated Monte
+     Carlo error. If it does not, the chain does not enter G3 until the claim is re-scoped (longer
+     trial, stricter gates or another valid test), as a new stage-1 claim in the same family;
+  4. results are reported as "nominal, model-conditional" evidence with the validation report
+     beside them. The registration supplies exact values; none of these requirements is optional.
 - **Length:** a fixed calendar end date, set from a power estimate at registration (days needed to
   detect the smallest edge worth having at alpha_k with the registered power, given development
   volatility; the assumptions are written down). If the minimum trade count is not reached by the
@@ -206,8 +227,9 @@ From the operator: if a sequence is incorrect, the combination may need to chang
 0. **Root claim and run index.** A family starts with an immutable, hashed root claim: the idea, the
    family significance level alpha_F and its per-attempt allocation (6.3), and the attempt budget.
    An append-only run index records every G2 and G3 start in the family: exact code and
-   registration hashes, dates, reason, and the budget it uses. Relabelling a claim or opening a new
-   family for the same idea does not reset the budget. The peer reviewer of each registration
+   registration hashes, dates, reason, the attempt consumed, and each significance share reserved,
+   spent or expired. Relabelling a claim or opening a new family for the same idea does not reset
+   the budget. The peer reviewer of each registration
    checks that it names the right family; a claim derived from a failed or invalid one names that
    family.
 1. A failed or killed chain stays recorded as failed. It is never re-scored.
@@ -219,16 +241,20 @@ From the operator: if a sequence is incorrect, the combination may need to chang
 4. It goes through G1 to G3 again. Its paper trial uses only data after its own freeze; it is never
    scored on a previous trial's window.
 5. Each attempt is tested at its own frozen allocation of the family significance level (6.3).
-6. **Family budget: 3 attempts.** After the third failure the family closes, as the slow-trend family
-   did under rule 58.102, unless the operator explicitly extends it with a named allocation (6.3).
-   The number is pm-claude's proposal for operator confirmation.
+6. **Family budget: 3 attempts.** An attempt is reserved and consumed at its first G3 start,
+   whatever its end: pass, fail, kill, invalid (after its one rerun) or insufficient evidence. The
+   family closes when all 3 attempts are consumed, as the slow-trend family did under rule 58.102,
+   unless the operator explicitly extends it with a named allocation (6.3). Not entering G3 for
+   insufficient power or a failed size validation (6.3, 12.7) consumes nothing. The number is
+   pm-claude's proposal for operator confirmation.
 7. A corrected implementation of the same economic claim is allowed only as the rerun of an invalid
    run (6.4). A bug found after a valid failed or killed run does not reopen it; the fixed chain is a
    new attempt. Any change to a stage-1 claim field is a new attempt.
 8. An invalid run is not a failure and does not start a new attempt: its rerun belongs to the same
-   attempt and uses the rerun's share of that attempt's allocation (6.3, 6.4). An invalid run cannot
-   pass. A chain that never enters G3 for insufficient power (12.7) uses no attempt and no
-   significance.
+   attempt and uses the rerun share frozen for it (6.3, 6.4). An invalid run cannot pass. If the
+   rerun is also invalid, the attempt ends invalid and stays consumed. Changes to dates or code
+   during G2 are immutable addenda within the same claim; a changed economic claim stays in the same
+   root family.
 
 ## 8. Records
 
@@ -251,9 +277,11 @@ From the operator: if a sequence is incorrect, the combination may need to chang
 
 ## 10. pm-claude's calls (operator may override)
 
-- The 3-attempt family budget, alpha_F = 0.05 split alpha_F / 3 per attempt, and half of an
-  attempt's allocation per run when a rerun happens.
-- The intersection-union pass bar with a moving-block bootstrap.
+- The 3-attempt family budget, consumed at each attempt's first G3 start; alpha_F = 0.05 split
+  alpha_F / 3 per attempt, frozen before that start as alpha_F / 6 for the original run and
+  alpha_F / 6 for a possible rerun, with unused shares expiring.
+- The intersection-union pass bar with a moving-block bootstrap, with degeneracy gates and
+  pre-G3 size validation, reported as nominal, model-conditional evidence.
 - Ablations computed as diagnostics without extra paper books.
 - The G2 plumbing check exists and is unscored.
 - Cash plus one named baseline.
@@ -323,7 +351,8 @@ A fresh reviewer read sections 1-11 as a builder. Answers:
    does not enter G3. It is recorded as "not evaluated (insufficient power)" in the run index and
    uses no attempt and no significance, because no trial data has been scored.
    The claim can be re-scoped (e.g. a larger smallest-edge-worth-having, or a different cadence) as a
-   new stage-1 claim.
+   new stage-1 claim in the same root family; re-scoping reuses no allocation (6.3). A failed size
+   validation (6.3) is treated the same way.
 8. **P&L source.** The evaluator computes G3 gross and net P&L from the harness's own records under
    the registered accounting contract (5.11): fills at the registered executable price, fees,
    slippage, funding cashflows, mark-to-market of open positions at each daily mark and across
@@ -351,3 +380,13 @@ Operator decisions (section 9) are unchanged. What changed and why:
   session field, not from missing ticks. Supporting evidence (private, hashed) is a recorder
   funding/session check whose output SHA-256 begins 087f5812.
 - **R5, accounting.** Required accounting and valuation contract added (5.11, 12.8).
+
+Second round (pm-codex, head d34cc6ad):
+
+- **R6, test validity.** The bootstrap level is nominal, not a finite-sample guarantee; a rare-loss
+  strategy can pass a short trial. Added the registered construction, degeneracy gates, pre-G3 size
+  validation under null stress models, and "nominal, model-conditional" reporting (6.3).
+- **R7, budget accounting.** An attempt is consumed at its first G3 start whatever its end; the
+  family closes when 3 attempts are consumed. Run shares (alpha_F / 6 each by default) are frozen
+  before the first G3 start and expire unused; the run index records reserved, spent and expired
+  shares (6.3, 7.6, 7.8, 10).
