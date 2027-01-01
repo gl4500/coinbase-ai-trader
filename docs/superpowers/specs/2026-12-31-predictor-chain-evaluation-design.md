@@ -1,6 +1,7 @@
 # Predictor-chain evaluation: design
 
-Status: draft for operator approval. Author pm-claude; reviewer pm-codex. Date 2026-12-31.
+Status: operator-approved 2027-01-01; amended for peer review R1-R5 (section 13). Author pm-claude;
+reviewer pm-codex. Date 2026-12-31.
 
 ## 1. Intent
 
@@ -43,8 +44,8 @@ Anti-goals (failure even if it "works")
 ## 3. Constraints (from the project, not chosen here)
 
 - **One paper book on 8001.** The shared `agent_state` row means a second state-writing backend
-  overwrites it. Each chain's paper trial runs on its own shadow backend (8002+) with its own DB
-  copy, output root and run id (AGENTS.md "Run isolation"). Starting one needs operator approval.
+  overwrites it. Each chain's paper trial runs in its own separate harness (12.1) with its own DB,
+  output root and run id (AGENTS.md "Run isolation"). Starting one needs operator approval.
 - **Timing rules.** Historical reconstruction uses closed bars only (invariant 22). Outcome labels
   follow invariant 25. Validation folds train only on earlier rows (invariant 29). Profit is
   reported net beside gross (invariant 26).
@@ -89,9 +90,23 @@ Written before any development data is fitted. It becomes immutable when the tri
    buy-and-hold of the same universe at the same exposure.
 7. **Primary metric and pass bar** (section 6.3).
 8. **Kill rules and invalidation rules** (section 6.4).
-9. **Fixed start and end dates** and the minimum trade count.
+9. **Fixed calendar start and end dates** and the minimum trade count. The end date is the only
+   stopping rule (6.3); the trade count never moves it.
 10. **Predeclared ablations.** For each step, the chain without that step (or with a stated neutral
     replacement). These are computed alongside the trial as diagnostics only (section 6.5).
+11. **Accounting and valuation contract** (required, not a builder choice; values are registration
+    work):
+    - units and currency, initial capital, leverage, and how notional and exposure are set;
+    - fill model: which executable price is used (e.g. best ask to buy, best bid to sell) and its
+      timestamp, the slippage and latency allowance, and how partial, rejected or unavailable fills
+      are treated;
+    - funding: sign convention, the rate used (snapshot or other), the notional it applies to, and
+      when it settles;
+    - valuation: open positions are marked to market at every daily mark and at the end, including
+      across market closures and the price gap at reopen; terminal inventory is liquidated at the
+      end date under the fill model;
+    - the return denominator (e.g. equity at the start of each UTC day).
+    Both baselines use the same clock, capital, cost, funding and valuation convention as the chain.
 
 ## 6. Stage gates
 
@@ -117,23 +132,43 @@ Also in G1:
 
 ### 6.2 G2: plumbing check (forward, short, not scored)
 
-The frozen chain runs forward on its shadow backend for a short fixed period. This checks that live
-inputs arrive, signals are produced at the expected cadence and nothing crashes. Any profit is
-discarded. A code fix here is allowed but creates a new frozen hash, and G2 restarts.
+The frozen chain runs forward in its harness for a short fixed period. This checks that live
+inputs arrive, signals are produced at the expected cadence and nothing crashes. Its profit is not
+computed or reported. A code fix here is allowed but creates a new frozen hash, and G2 restarts.
+Every G2 start is entered in the run index (section 7) with its hash, dates and reason. G2 data is
+never scored.
 
 ### 6.3 G3: the paper trial (the one scored test)
 
+- G3 starts only after the final successful G2 and the final freeze. Its start and end dates are
+  written in the freeze addendum before the start date and are never backdated. No G1 or G2 data is
+  scored.
 - The frozen chain hash, config and registration are recorded before the first scored bar.
-- **Primary metric:** net paper P&L after the registered costs, as a daily return series, compared
-  with each baseline.
-- **Pass bar:** the mean daily net excess return over cash is positive at a preregistered one-sided
-  confidence level, AND it beats the named baseline. On attempt k within a family, the level is
-  divided by k (a simple multiple-testing guard).
-- **Length:** the later of the registered end date and the minimum trade count. Both come from a
-  power estimate made at registration, e.g. the days needed to detect the smallest edge worth having
-  at the chosen level, given volatility seen in development. If that length is impractical, the
-  registration must say so and the trial is labelled "insufficient power" from the start, not
-  stretched afterwards.
+- **Primary metric:** net paper P&L under the accounting contract (5.11), as a daily return series
+  on the registered denominator, compared with each baseline on the same convention. Gross is
+  reported beside net (invariant 26), with data coverage.
+- **Significance budget.** Terms: the significance level is alpha; the confidence level is 1 - alpha.
+  Each family has a family significance level alpha_F (default 0.05), split into a fixed allocation
+  frozen in the root claim, with the allocations summing to at most alpha_F. The default is
+  alpha_F / 3 for each of the 3 attempts. A scored rerun (6.4) spends from the same allocation as the
+  attempt it reruns: the attempt's allocation is split between the two runs in advance (default:
+  half each), so a rerun never adds significance. This bounds the chance of any false pass within
+  one family at alpha_F. It does not bound error across families; the global trial count (12.5) is
+  disclosure only. An operator extension past 3 attempts must name its new allocation before any
+  new data is collected, and the family's stated error bound then becomes the new total.
+- **Pass bar (executable test).** With alpha_k the run's allocation, both of these must hold:
+  1. the mean daily net excess return over cash is positive: a one-sided moving-block bootstrap
+     lower bound at level alpha_k is above zero;
+  2. the mean daily paired difference against the named baseline is positive, by the same test at
+     the same alpha_k.
+  Requiring both (an intersection-union test) keeps the false-pass chance at or below alpha_k
+  without splitting it. The registration fixes the block length for serial dependence, the number
+  of resamples and the seed.
+- **Length:** a fixed calendar end date, set from a power estimate at registration (days needed to
+  detect the smallest edge worth having at alpha_k with the registered power, given development
+  volatility; the assumptions are written down). If the minimum trade count is not reached by the
+  end date, the result is "insufficient evidence", not an extension. If the power estimate gives an
+  impractical length, the chain does not enter G3 (12.7).
 - No extensions, no early "pass", no setting changes during the trial.
 
 ### 6.4 Kill and invalidation rules
@@ -141,9 +176,19 @@ discarded. A code fix here is allowed but creates a new frozen hash, and G2 rest
 - **Kill (recorded as failed):** a drawdown beyond the registered limit, or net P&L below the
   registered floor at a registered checkpoint.
 - **Invalid (recorded as invalid, not failed):** input data breaks (gaps, stale feeds, wrong bars)
-  covering more than a registered share of the trial; any code or setting change mid-trial; an
-  isolation breach. Missing data is never counted as flat or cash.
-- An invalid trial can be rerun once with the same registration, on new forward data.
+  covering more than a registered share of the trial; a running code hash that differs from the
+  frozen hash; an isolation breach. Missing data is never counted as flat or cash. A market closure
+  reported by the venue's own session status is not missing data, but held inventory stays marked
+  to market through it (5.11).
+- **Mechanical adjudication.** The evaluator applies the registered invalidation rules to recorded
+  facts (coverage counts, hash checks, isolation checks). Nobody decides validity after seeing
+  results. An invalid run's window, data and computed result are kept and reported beside the
+  rerun; they are never deleted.
+- **One rerun per attempt.** An invalid run can be rerun once under the same economic claim. The
+  rerun gets new dates in a new immutable freeze addendum (the old one is not edited) and may use a
+  corrected implementation of the same claim (a new code hash, back through G2). It spends the
+  rerun's share of the attempt's significance allocation (6.3). A second invalid run ends the
+  attempt as invalid.
 
 ### 6.5 Step diagnostics during the trial
 
@@ -158,6 +203,13 @@ show which step broke, for the revision rule.
 
 From the operator: if a sequence is incorrect, the combination may need to change.
 
+0. **Root claim and run index.** A family starts with an immutable, hashed root claim: the idea, the
+   family significance level alpha_F and its per-attempt allocation (6.3), and the attempt budget.
+   An append-only run index records every G2 and G3 start in the family: exact code and
+   registration hashes, dates, reason, and the budget it uses. Relabelling a claim or opening a new
+   family for the same idea does not reset the budget. The peer reviewer of each registration
+   checks that it names the right family; a claim derived from a failed or invalid one names that
+   family.
 1. A failed or killed chain stays recorded as failed. It is never re-scored.
 2. The diagnosis uses the step diagnostics (6.5) to name which step or ordering is believed wrong,
    and why.
@@ -166,11 +218,17 @@ From the operator: if a sequence is incorrect, the combination may need to chang
    - the attempt number k.
 4. It goes through G1 to G3 again. Its paper trial uses only data after its own freeze; it is never
    scored on a previous trial's window.
-5. The pass bar tightens with k (6.3).
+5. Each attempt is tested at its own frozen allocation of the family significance level (6.3).
 6. **Family budget: 3 attempts.** After the third failure the family closes, as the slow-trend family
-   did under rule 58.102, unless the operator explicitly extends it. The number is pm-claude's
-   proposal for operator confirmation.
-7. An invalid trial (6.4) does not use up an attempt.
+   did under rule 58.102, unless the operator explicitly extends it with a named allocation (6.3).
+   The number is pm-claude's proposal for operator confirmation.
+7. A corrected implementation of the same economic claim is allowed only as the rerun of an invalid
+   run (6.4). A bug found after a valid failed or killed run does not reopen it; the fixed chain is a
+   new attempt. Any change to a stage-1 claim field is a new attempt.
+8. An invalid run is not a failure and does not start a new attempt: its rerun belongs to the same
+   attempt and uses the rerun's share of that attempt's allocation (6.3, 6.4). An invalid run cannot
+   pass. A chain that never enters G3 for insufficient power (12.7) uses no attempt and no
+   significance.
 
 ## 8. Records
 
@@ -193,11 +251,14 @@ From the operator: if a sequence is incorrect, the combination may need to chang
 
 ## 10. pm-claude's calls (operator may override)
 
-- The 3-attempt family budget, and the confidence level divided by k.
+- The 3-attempt family budget, alpha_F = 0.05 split alpha_F / 3 per attempt, and half of an
+  attempt's allocation per run when a rerun happens.
+- The intersection-union pass bar with a moving-block bootstrap.
 - Ablations computed as diagnostics without extra paper books.
 - The G2 plumbing check exists and is unscored.
 - Cash plus one named baseline.
-- An invalid trial does not use an attempt and may be rerun once.
+- An invalid run does not use an attempt and may be rerun once, from the same significance
+  allocation.
 
 ## 11. Left to the builder
 
@@ -206,8 +267,8 @@ From the operator: if a sequence is incorrect, the combination may need to chang
   - QLIKE or an alternative volatility loss;
   - the ES coverage test;
   - the multiple-testing correction for G1 direction skill.
-- The power-estimate procedure and the default confidence level.
-- Shadow-backend launch and teardown steps for a trial, within existing run-isolation rules.
+- The power-estimate procedure (its assumptions are registered per chain; 6.3).
+- Harness launch and teardown steps for a trial, within existing run-isolation rules.
 - The step-diagnostic log schema.
 
 ## 12. Builder-check resolutions (pm-claude's calls unless marked)
@@ -225,20 +286,30 @@ A fresh reviewer read sections 1-11 as a builder. Answers:
    chain taken through G3: the futures funding-sign rule on the Coinbase nano perps. It is a two-step
    chain (regime by funding sign, then long or cash) whose inputs the market recorder already collects.
    Its stage-1 claim is written only after the recorder's development period; nothing in this
-   document fixes its rule, thresholds or cadence. Development observations so far that the claim
-   must respect:
-   - the venue closes between sessions (observed once, 22:00-23:00 UTC) and reports it in
-     `fcm_trading_session_details`; a closed session is "market closed", never missing data, so
-     the no-cash-for-missing-data rule (6.4) stays intact;
-   - funding is one value per hourly `funding_time` and none accrues in a closed hour;
-   - whether the public snapshot rate equals the rate charged is unverified, so the registered
-     cost model must state which rate it uses.
+   document fixes its rule, thresholds or cadence. Development observations so far (from public
+   product snapshots polled every 5 minutes, one recorder run, first 18 hours). They are observations
+   and working hypotheses, not verified venue rules:
+   - Observed: the product's `fcm_trading_session_details` reported a closed session once (OPEN at
+     the 22:00 UTC poll, CLOSE at 22:05, PRE_OPEN at 22:55, OPEN at 23:05). Closure is read from that
+     field only. Absence of ticks is not closure: an ETP trade printed at 22:02 and the order book
+     resumed at 22:49, during the closed and pre-open states.
+   - Observed: each published `funding_time` carried a single funding value across all its polls
+     (17 of 17 hours per product), and no `funding_time` of 23:00 was published. Hypothesis, not
+     verified: no funding is charged for a closed hour. An unpublished hour is not zero carry; the
+     accounting contract (5.11) must state how it is treated.
+   - Unverified: whether the public snapshot rate equals the rate actually charged. Until it is
+     verified, any result is a model-based paper result conditional on the stated funding
+     assumption, not verified realized profit.
+   - A closed session is "market closed", never missing data, so the no-cash-for-missing-data rule
+     (6.4) stays intact. It is not cash either: held inventory stays marked to market through it,
+     including the reopen gap (5.11).
 3. **Two-stage registration.** Stage 1 is the **claim**: steps, order, reasoning, roles, costs,
    baselines, metric, pass-bar method and family/attempt. It is written and hashed (committed or
    recorded in the ledger with its SHA-256) before any development fitting. Stage 2 is the
    **freeze addendum**: fitted settings, artifact hashes, power estimate, trial length and dates.
    It is written after G1 and before G2. Any change to a stage-1 field after hashing makes a new
-   claim.
+   claim. Addenda are immutable: new dates or a new code hash (after a G2 fix or for an invalid-run
+   rerun) go in a new hashed addendum that cites the one it supersedes; none is edited.
 4. **Records.** Use the PM-MODEL-CATALOG field names as they stand in its current draft (evidence
    class, lifecycle, outcome, family, attempt, superseded_by, invalidated). Reconcile with the final
    catalogue schema when it lands. Records stay private (`.coordination/` and the ledger), because
@@ -249,12 +320,34 @@ A fresh reviewer read sections 1-11 as a builder. Answers:
 6. **Ablations.** Decision traces only: each step's output, and where an ablated variant's decision
    would differ. There is no per-variant P&L simulator.
 7. **Insufficient power.** If the power estimate shows the trial length is impractical, the chain
-   does not enter G3. It is recorded as "not evaluated (insufficient power)" and uses no attempt.
+   does not enter G3. It is recorded as "not evaluated (insufficient power)" in the run index and
+   uses no attempt and no significance, because no trial data has been scored.
    The claim can be re-scoped (e.g. a larger smallest-edge-worth-having, or a different cadence) as a
    new stage-1 claim.
-8. **P&L source.** The evaluator computes G3 net P&L from the harness's own gross fills and the
-   registered fee, and reports it as the evidence number. The backend `trades` table and
-   `pnl_net` are not involved, because the harness has its own DB.
+8. **P&L source.** The evaluator computes G3 gross and net P&L from the harness's own records under
+   the registered accounting contract (5.11): fills at the registered executable price, fees,
+   slippage, funding cashflows, mark-to-market of open positions at each daily mark and across
+   closures, and terminal liquidation. It reports both as the evidence numbers, with coverage. The
+   backend `trades` table and `pnl_net` are not involved, because the harness has its own DB. The
+   harness never imports live-book defaults and never opens the app DB.
 9. **Inputs.** A chain may only use inputs with a live public source and gap detection already
    recorded, e.g. the market recorder streams and stored candles. G1 checks eligibility; a chain
    needing a new feed waits for a separate, reviewed collection change.
+
+## 13. Peer review amendments (pm-codex, PR #159 head 72cc877e)
+
+Operator decisions (section 9) are unchanged. What changed and why:
+
+- **R1, significance.** Dividing by k does not bound family error (alpha + alpha/2 + alpha/3 =
+  11 alpha/6). Replaced by a frozen per-family allocation summing to at most alpha_F, reruns
+  included, scoped to the family (6.3, 7.0).
+- **R2, stopping.** A minimum trade count could move the end date. The end date is now fixed; a
+  short count gives "insufficient evidence". The test, baseline comparison, denominator, serial
+  dependence handling and power assumptions are now registered (6.3).
+- **R3, reruns and budget.** Root claim, append-only run index, mechanical invalidation, kept
+  invalid results, one rerun per attempt via an immutable addendum, and G3 only after final G2 and
+  freeze (6.2, 6.3, 6.4, 7, 12.3).
+- **R4, evidence.** 12.2 restated as observations and hypotheses. Closure is read from the venue's
+  session field, not from missing ticks. Supporting evidence (private, hashed) is a recorder
+  funding/session check whose output SHA-256 begins 087f5812.
+- **R5, accounting.** Required accounting and valuation contract added (5.11, 12.8).
